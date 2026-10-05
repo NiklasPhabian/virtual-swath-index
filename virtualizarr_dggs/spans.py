@@ -60,3 +60,37 @@ def intersects(a: np.ndarray, b: np.ndarray) -> bool:
     j = np.searchsorted(large[:, 0], small[:, 1], side="right") - 1
     hit = j >= 0
     return bool(np.any(large[j[hit], 1] >= small[hit, 0]))
+
+
+def _check_query(query: np.ndarray) -> np.ndarray:
+    q = np.ascontiguousarray(query)
+    if q.dtype != np.uint64 or q.ndim != 2 or q.shape[1] != 2:
+        raise SpansError(f"query must be uint64 (k, 2), got {q.dtype} {q.shape}")
+    if np.any(q[:, 0] > q[:, 1]):
+        raise SpansError("inverted query span")
+    return q
+
+
+def contains(cover: np.ndarray, query: np.ndarray) -> np.ndarray:
+    cover, q = validate(cover), _check_query(query)
+    out = np.zeros(q.shape[0], dtype=bool)
+    if cover.shape[0] == 0 or q.shape[0] == 0:
+        return out
+    i = np.searchsorted(cover[:, 0], q[:, 0], side="right") - 1
+    ok = i >= 0
+    out[ok] = cover[i[ok], 1] >= q[ok, 1]
+    return out
+
+
+def contains_distinct(cover: np.ndarray, query: np.ndarray) -> np.ndarray:
+    """`contains`, evaluated once per distinct query row (STAREPandas speedy_subset)."""
+    cover, q = validate(cover), _check_query(query)
+    out = np.zeros(q.shape[0], dtype=bool)
+    if cover.shape[0] == 0 or q.shape[0] == 0:
+        return out
+    in_extent = (q[:, 0] >= cover[0, 0]) & (q[:, 1] <= cover[-1, 1])
+    if not np.any(in_extent):
+        return out
+    distinct, inverse = np.unique(q[in_extent], axis=0, return_inverse=True)
+    out[in_extent] = contains(cover, distinct)[inverse.ravel()]
+    return out

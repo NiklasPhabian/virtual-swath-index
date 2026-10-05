@@ -61,3 +61,25 @@ def test_intersects_examples():
 def test_intersects_matches_ruststare_oracle(oracle, ra, rb):
     a, b = spans.coalesce(ra), spans.coalesce(rb)
     assert spans.intersects(a, b) == oracle.intersects(a, b)
+
+
+def test_contains_requires_whole_query_span_inside_one_interval():
+    cover = np.array([[10, 20], [30, 40]], dtype=np.uint64)
+    q = np.array([[10, 20], [12, 18], [18, 32], [41, 41], [30, 40]], dtype=np.uint64)
+    assert spans.contains(cover, q).tolist() == [True, True, False, False, True]
+
+
+@settings(max_examples=300)
+@given(sids, sids)
+def test_contains_matches_ruststare_contains_sids(oracle, cover_sids, probe):
+    cover = oracle.cover_from_sids(cover_sids)
+    got = spans.contains(cover, oracle.sid_span(probe))
+    assert got.tolist() == oracle.contains_sids(cover, probe).tolist()
+
+
+@settings(max_examples=200)
+@given(sids, sids)
+def test_contains_distinct_equals_contains(oracle, cover_sids, probe):
+    cover = oracle.cover_from_sids(cover_sids)
+    q = oracle.sid_span(np.concatenate([probe, probe]))  # duplicates on purpose
+    assert np.array_equal(spans.contains_distinct(cover, q), spans.contains(cover, q))
