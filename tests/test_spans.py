@@ -1,6 +1,8 @@
 import numpy as np
 import pytest
+from hypothesis import given, settings
 
+from tests.conftest import raw_spans, sids
 from virtualizarr_dggs import spans
 
 
@@ -25,3 +27,21 @@ def test_validate_rejects_non_canonical(bad):
 
 def test_validate_accepts_empty():
     assert spans.validate(spans.EMPTY).shape == (0, 2)
+
+
+def test_coalesce_merges_overlap_and_adjacency():
+    raw = np.array([[50, 60], [10, 20], [21, 30], [25, 40]], dtype=np.uint64)
+    assert np.array_equal(spans.coalesce(raw), np.array([[10, 40], [50, 60]], dtype=np.uint64))
+
+
+def test_coalesce_output_is_canonical_and_covers_same_positions():
+    raw = np.array([[0, 3], [2, 2], [5, 5], [6, 6], [9, 10]], dtype=np.uint64)
+    out = spans.coalesce(raw)
+    spans.validate(out)
+    assert np.array_equal(out, np.array([[0, 3], [5, 6], [9, 10]], dtype=np.uint64))
+
+
+@settings(max_examples=300)
+@given(raw_spans)
+def test_coalesce_matches_ruststare_oracle(oracle, raw):
+    assert np.array_equal(spans.coalesce(raw), oracle.coalesce(raw))
