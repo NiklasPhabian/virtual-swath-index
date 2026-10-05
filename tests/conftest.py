@@ -25,6 +25,27 @@ raw_spans = st.lists(
 ).map(_to_array)
 
 
+# Dense small-range spans so overlaps and exact adjacency (lo == prev_hi + 1) are common.
+dense_spans = st.lists(
+    st.tuples(st.integers(0, 200), st.integers(0, 8)).map(lambda t: _pair(*t)),
+    max_size=40,
+).map(_to_array)
+
+
+@st.composite
+def adjacent_spans(draw):
+    """Chain of spans where each lo is prev_hi + gap, gap 0 (overlap) to 3 (hole), shuffled."""
+    pairs, prev_hi = [], draw(st.integers(0, 50))
+    for gap, width in draw(st.lists(st.tuples(st.integers(0, 3), st.integers(0, 4)), max_size=30)):
+        lo = prev_hi + gap
+        prev_hi = lo + width
+        pairs.append((lo, prev_hi))
+    return _to_array(draw(st.permutations(pairs)))
+
+
+any_spans = st.one_of(raw_spans, dense_spans, adjacent_spans())
+
+
 def _sid(face, path, level):
     """Canonical STARE SID: face in bits 61:59, 2-bit path chunks below, level tag in bits 4:0."""
     path &= (1 << (2 * level)) - 1

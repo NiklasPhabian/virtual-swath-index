@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from hypothesis import given, settings
 
-from tests.conftest import raw_spans, sids
+from tests.conftest import any_spans, sids
 from virtualizarr_dggs import spans
 
 
@@ -42,7 +42,7 @@ def test_coalesce_output_is_canonical_and_covers_same_positions():
 
 
 @settings(max_examples=300)
-@given(raw_spans)
+@given(any_spans)
 def test_coalesce_matches_ruststare_oracle(oracle, raw):
     assert np.array_equal(spans.coalesce(raw), oracle.coalesce(raw))
 
@@ -57,7 +57,7 @@ def test_intersects_examples():
 
 
 @settings(max_examples=300)
-@given(raw_spans, raw_spans)
+@given(any_spans, any_spans)
 def test_intersects_matches_ruststare_oracle(oracle, ra, rb):
     a, b = spans.coalesce(ra), spans.coalesce(rb)
     assert spans.intersects(a, b) == oracle.intersects(a, b)
@@ -83,3 +83,47 @@ def test_contains_distinct_equals_contains(oracle, cover_sids, probe):
     cover = oracle.cover_from_sids(cover_sids)
     q = oracle.sid_span(np.concatenate([probe, probe]))  # duplicates on purpose
     assert np.array_equal(spans.contains_distinct(cover, q), spans.contains(cover, q))
+
+
+TOP = 2**64 - 1
+
+
+def _u(rows):
+    return np.array(rows, dtype=np.uint64).reshape(-1, 2)
+
+
+def test_coalesce_sorts_extremes_without_wrapping(oracle):
+    raw = _u([[TOP - 1, TOP], [0, 1]])
+    expected = _u([[0, 1], [TOP - 1, TOP]])
+    assert np.array_equal(spans.coalesce(raw), expected)
+    assert np.array_equal(oracle.coalesce(raw), expected)
+
+
+def test_coalesce_merges_adjacency_at_top_of_range(oracle):
+    raw = _u([[TOP, TOP], [0, TOP - 1]])
+    assert np.array_equal(spans.coalesce(raw), _u([[0, TOP]]))
+    assert np.array_equal(oracle.coalesce(raw), _u([[0, TOP]]))
+
+
+def test_validate_accepts_touching_extremes_with_gap():
+    spans.validate(_u([[0, 0], [TOP, TOP]]))
+
+
+def test_validate_rejects_adjacency_at_top_of_range():
+    with pytest.raises(spans.SpansError):
+        spans.validate(_u([[0, TOP - 1], [TOP, TOP]]))
+
+
+def test_intersects_at_top_of_range(oracle):
+    a, b = _u([[TOP, TOP]]), _u([[0, TOP]])
+    assert spans.intersects(a, b) and spans.intersects(b, a)
+    assert oracle.intersects(a, b)
+    c = _u([[0, 0]])
+    assert not spans.intersects(a, c)
+    assert not oracle.intersects(a, c)
+
+
+def test_contains_at_top_of_range():
+    cover = _u([[TOP - 1, TOP]])
+    assert spans.contains(cover, _u([[TOP, TOP]])).tolist() == [True]
+    assert spans.contains(cover, _u([[TOP - 2, TOP]])).tolist() == [False]
