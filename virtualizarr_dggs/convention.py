@@ -60,25 +60,54 @@ class ChunkCoverMeta:
 
     @classmethod
     def from_attrs(cls, attrs: dict) -> "ChunkCoverMeta":
-        try:
-            if attrs["version"] != CONVENTION_VERSION:
-                raise ConventionError(f"unsupported version {attrs['version']!r}")
-            dggs = attrs["dggs"]
-            name = dggs["name"]
-            if name not in POSITION_ENCODINGS:
-                raise ConventionError(f"unknown dggs.name {name!r}")
-            if dggs.get("position_encoding") != POSITION_ENCODINGS[name]:
-                raise ConventionError("position_encoding does not match dggs.name")
-            if dggs.get("refinement_level") is not None:
-                raise ConventionError("refinement_level must be null for multi-resolution covers")
-            grid = attrs["chunk_grid"]
-            return cls(
-                scheme=name,
-                chunk_grid_shape=tuple(int(x) for x in grid["shape"]),
-                chunk_shape=tuple(int(x) for x in grid["chunk_shape"]),
-                geolocation=dict(attrs["geolocation"]),
-                cover=dict(attrs["cover"]),
-                arrays=tuple(attrs["arrays"]),
-            )
-        except KeyError as e:
-            raise ConventionError(f"missing key {e}") from e
+        top = _mapping(attrs, "attributes", {"version", "dggs", "chunk_grid", "geolocation", "cover", "arrays"})
+        if top["version"] != CONVENTION_VERSION:
+            raise ConventionError(f"unsupported version {top['version']!r}")
+        dggs = _mapping(top["dggs"], "dggs", {"name", "refinement_level", "position_encoding"})
+        name = dggs["name"]
+        if name not in POSITION_ENCODINGS:
+            raise ConventionError(f"unknown dggs.name {name!r}")
+        if dggs["position_encoding"] != POSITION_ENCODINGS[name]:
+            raise ConventionError("position_encoding does not match dggs.name")
+        if dggs["refinement_level"] is not None:
+            raise ConventionError("refinement_level must be null for multi-resolution covers")
+        grid = _mapping(top["chunk_grid"], "chunk_grid", {"shape", "chunk_shape"})
+        geolocation = _mapping(top["geolocation"], "geolocation", {"lat", "lon"})
+        if not all(isinstance(v, str) for v in geolocation.values()):
+            raise ConventionError("geolocation values must be strings")
+        cover = _mapping(top["cover"], "cover", {"strategy", "level", "dilation_level"})
+        if not isinstance(cover["strategy"], str):
+            raise ConventionError("cover.strategy must be a string")
+        if not (_is_int(cover["level"]) and _is_int(cover["dilation_level"])):
+            raise ConventionError("cover.level and cover.dilation_level must be integers")
+        arrays = top["arrays"]
+        if not isinstance(arrays, list) or not arrays or not all(isinstance(a, str) for a in arrays):
+            raise ConventionError("arrays must be a non-empty list of strings")
+        return cls(
+            scheme=name,
+            chunk_grid_shape=_int_tuple(grid["shape"], "chunk_grid.shape"),
+            chunk_shape=_int_tuple(grid["chunk_shape"], "chunk_grid.chunk_shape"),
+            geolocation=dict(geolocation),
+            cover=dict(cover),
+            arrays=tuple(arrays),
+        )
+
+
+def _is_int(x: object) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _mapping(obj: object, what: str, keys: set[str]) -> dict:
+    if not isinstance(obj, dict):
+        raise ConventionError(f"{what} must be an object")
+    if missing := keys - obj.keys():
+        raise ConventionError(f"{what} is missing keys {sorted(missing)}")
+    if extra := obj.keys() - keys:
+        raise ConventionError(f"{what} has unknown keys {sorted(extra)}")
+    return obj
+
+
+def _int_tuple(obj: object, what: str) -> tuple[int, ...]:
+    if not isinstance(obj, (list, tuple)) or not all(_is_int(x) for x in obj):
+        raise ConventionError(f"{what} must be a list of integers")
+    return tuple(obj)

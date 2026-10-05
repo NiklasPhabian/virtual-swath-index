@@ -39,3 +39,48 @@ def test_from_attrs_refuses_bad_metadata(mutate):
     mutate(a)
     with pytest.raises(ConventionError):
         ChunkCoverMeta.from_attrs(a)
+
+
+@pytest.mark.parametrize("over", [
+    dict(chunk_shape=(203,)),
+    dict(chunk_shape=(0, 271)),
+    dict(chunk_grid_shape=(-1, 1354)),
+    dict(geolocation={"lat": "lat"}),
+    dict(geolocation={"lat": "lat", "lon": "lon", "alt": "alt"}),
+    dict(scheme="h3"),
+])
+def test_construction_refuses_nonconforming_fields(over):
+    with pytest.raises(ConventionError):
+        _meta(**over)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda a: a.update(extra=1),
+    lambda a: a["dggs"].update(extra=1),
+    lambda a: a["chunk_grid"].update(extra=1),
+    lambda a: a["cover"].update(extra=1),
+    lambda a: a["geolocation"].update(alt="alt"),
+    lambda a: a["chunk_grid"].update(shape=[2030.7, 1354]),
+    lambda a: a["chunk_grid"].update(shape=[True, 1354]),
+    lambda a: a["chunk_grid"].update(shape=5),
+    lambda a: a["cover"].update(strategy=3),
+    lambda a: a["cover"].update(level="10"),
+    lambda a: a["cover"].update(dilation_level=13.5),
+    lambda a: a["cover"].update(level=True),
+    lambda a: a["cover"].pop("level"),
+    lambda a: a.update(arrays=[]),
+    lambda a: a.update(arrays="sst"),
+    lambda a: a.update(arrays=[1]),
+    lambda a: a["geolocation"].update(lat=1),
+    lambda a: a.update(dggs="stare"),
+])
+def test_from_attrs_refuses_strictly_malformed_object(mutate):
+    a = _meta().to_attrs()
+    mutate(a)
+    with pytest.raises(ConventionError):
+        ChunkCoverMeta.from_attrs(a)
+
+
+def test_from_attrs_refuses_non_dict():
+    with pytest.raises(ConventionError):
+        ChunkCoverMeta.from_attrs("nope")

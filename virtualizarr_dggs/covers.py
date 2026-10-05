@@ -58,20 +58,28 @@ class ChunkCovers:
 
     @classmethod
     def open(cls, root: zarr.Group, array_name: str) -> "ChunkCovers":
-        arr = root[array_name]
+        try:
+            arr = root[array_name]
+        except KeyError as e:
+            raise ConventionError(f"{array_name!r} not found") from e
         path = arr.attrs.get(CONVENTION_NAME)
         if not isinstance(path, str):
             raise ConventionError(f"{array_name!r} has no {CONVENTION_NAME} pointer")
-        g = root[path]
+        try:
+            g = root[path]
+        except KeyError as e:
+            raise ConventionError(f"{array_name!r} points at missing group {path!r}") from e
+        if not isinstance(g, zarr.Group) or CONVENTION_NAME not in g.attrs:
+            raise ConventionError(f"{path!r} carries no {CONVENTION_NAME} attributes")
         meta = ChunkCoverMeta.from_attrs(g.attrs[CONVENTION_NAME])
         if tuple(arr.shape) != meta.chunk_grid_shape or tuple(arr.chunks) != meta.chunk_shape:
             raise ConventionError(
                 f"{array_name!r} shape/chunks {arr.shape}/{arr.chunks} do not match "
                 f"cover grid {meta.chunk_grid_shape}/{meta.chunk_shape}"
             )
-        offsets = np.asarray(g["offsets"][...], dtype=np.int64)
-        ranges = np.asarray(g["ranges"][...], dtype=np.uint64).reshape(-1, 2)
-        extent = np.asarray(g["extent"][...], dtype=np.uint64).reshape(-1, 2)
+        offsets = _read(g, path, "offsets", np.int64, 1)
+        ranges = _read(g, path, "ranges", np.uint64, 2)
+        extent = _read(g, path, "extent", np.uint64, 2)
         n = meta.n_chunks()
         if (
             offsets.shape != (n + 1,)
@@ -89,3 +97,17 @@ class ChunkCovers:
         if not np.array_equal(extent, spans.coalesce(ranges)):
             raise ConventionError("extent is not the union of the chunk covers")
         return cls(meta, offsets, ranges, extent)
+
+
+def _read(g: zarr.Group, path: str, name: str, dtype: type, ndim: int) -> np.ndarray:
+    try:
+        z = g[name]
+    except KeyError as e:
+        raise ConventionError(f"{path!r} is missing companion array {name!r}") from e
+    if not isinstance(z, zarr.Array):
+        raise ConventionError(f"{path}/{name} is not an array")
+    if z.dtype != np.dtype(dtype):
+        raise ConventionError(f"{path}/{name} has dtype {z.dtype}, expected {np.dtype(dtype)}")
+    if z.ndim != ndim or (ndim == 2 and z.shape[1] != 2):
+        raise ConventionError(f"{path}/{name} has shape {z.shape}, expected {'(n, 2)' if ndim == 2 else '(n,)'}")
+    return np.asarray(z[...])

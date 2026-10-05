@@ -109,3 +109,144 @@ def test_open_refuses_decreasing_offsets_even_when_slices_look_canonical(tmp_pat
     ro = zarr.open_group(repo.readonly_session("main").store, mode="r")
     with pytest.raises(ConventionError):
         ChunkCovers.open(ro, "x")
+
+
+def _opened(tmp_path, mutate, per_chunk=None):
+    repo = _repo(tmp_path)
+    session = repo.writable_session("main")
+    root = _root_with_array(session)
+    ChunkCovers.from_chunk_spans(_meta(), _per_chunk() if per_chunk is None else per_chunk).write(
+        root, "dggs_chunk_covers/g0")
+    mutate(root)
+    session.commit("m")
+    return zarr.open_group(repo.readonly_session("main").store, mode="r")
+
+
+def _replace(root, name, data, dtype):
+    data = np.asarray(data, dtype=dtype)
+    z = root["dggs_chunk_covers/g0"].create_array(
+        name, shape=data.shape, chunks=tuple(max(1, s) for s in data.shape), dtype=data.dtype, overwrite=True)
+    if data.size:
+        z[...] = data
+
+
+def _refuses(ro, name="x"):
+    with pytest.raises(ConventionError):
+        ChunkCovers.open(ro, name)
+
+
+def test_open_refuses_missing_pointer_attr(tmp_path):
+    ro = _opened(tmp_path, lambda r: r["x"].attrs.pop("dggs_chunk_cover"))
+    _refuses(ro)
+
+
+def test_open_refuses_missing_array(tmp_path):
+    _refuses(_opened(tmp_path, lambda r: None), "nope")
+
+
+def test_open_refuses_dangling_pointer(tmp_path):
+    ro = _opened(tmp_path, lambda r: r["x"].attrs.update(dggs_chunk_cover="no/such/group"))
+    _refuses(ro)
+
+
+def test_open_refuses_group_without_convention_attrs(tmp_path):
+    ro = _opened(tmp_path, lambda r: r["x"].attrs.update(dggs_chunk_cover="dggs_chunk_covers"))
+    _refuses(ro)
+
+
+def test_open_refuses_malformed_convention_attrs(tmp_path):
+    ro = _opened(tmp_path, lambda r: r["dggs_chunk_covers/g0"].attrs.update(dggs_chunk_cover="junk"))
+    _refuses(ro)
+
+
+@pytest.mark.parametrize("name", ["offsets", "ranges", "extent"])
+def test_open_refuses_missing_companion_array(tmp_path, name):
+    ro = _opened(tmp_path, lambda r: r["dggs_chunk_covers/g0"].__delitem__(name))
+    _refuses(ro)
+
+
+def test_open_refuses_offsets_end_not_matching_ranges(tmp_path):
+    ro = _opened(tmp_path, lambda r: r["dggs_chunk_covers/g0/offsets"].__setitem__(4, 3))
+    _refuses(ro)
+
+
+def test_open_refuses_offsets_not_starting_at_zero(tmp_path):
+    ro = _opened(tmp_path, lambda r: r["dggs_chunk_covers/g0/offsets"].__setitem__(0, 1))
+    _refuses(ro)
+
+
+def test_open_refuses_non_canonical_chunk_slice(tmp_path):
+    # chunk 0 stored as two adjacent spans instead of coalesced [0, 20]
+    def mutate(r):
+        _replace(r, "ranges", [[0, 10], [11, 20], [100, 200], [150, 300], [400, 450]], np.uint64)
+        _replace(r, "offsets", [0, 2, 3, 3, 5], np.int64)
+    _refuses(_opened(tmp_path, mutate))
+
+
+def test_open_refuses_incorrect_extent(tmp_path):
+    ro = _opened(tmp_path, lambda r: _replace(r, "extent", [[0, 20], [100, 300]], np.uint64))
+    _refuses(ro)
+
+
+@pytest.mark.parametrize("name,dtype", [
+    ("offsets", np.int32), ("offsets", np.float64), ("offsets", np.uint64),
+    ("ranges", np.int64), ("ranges", np.float64), ("ranges", np.uint32),
+    ("extent", np.int64), ("extent", np.float64),
+])
+def test_open_refuses_wrong_stored_dtype_without_coercion(tmp_path, name, dtype):
+    def mutate(r):
+        z = r[f"dggs_chunk_covers/g0/{name}"]
+        _replace(r, name, z[...], dtype)
+    _refuses(_opened(tmp_path, mutate))
+
+
+@pytest.mark.parametrize("name,data", [
+    ("ranges", [0, 20, 100, 200, 150, 300, 400, 450]),            # 1-D, even count
+    ("ranges", [[0, 20, 1], [100, 200, 1]]),                      # width 3
+    ("extent", [0, 20, 100]),                                     # odd 1-D
+])
+def test_open_refuses_ill_shaped_ranges_or_extent(tmp_path, name, data):
+    _refuses(_opened(tmp_path, lambda r: _replace(r, name, data, np.uint64)))
+
+
+def test_open_refuses_ill_shaped_offsets(tmp_path):
+    _refuses(_opened(tmp_path, lambda r: _replace(r, "offsets", [[0, 1, 2, 2, 4]], np.int64)))
+
+
+def test_open_refuses_companion_that_is_a_group(tmp_path):
+    def mutate(r):
+        del r["dggs_chunk_covers/g0"]["offsets"]
+        r["dggs_chunk_covers/g0"].create_group("offsets")
+    _refuses(_opened(tmp_path, mutate))
+
+
+def test_intersecting_skips_chunk_scan_when_region_outside_extent(monkeypatch):
+    cc = ChunkCovers.from_chunk_spans(_meta(), _per_chunk())
+    calls = []
+    real = spans.intersects
+    monkeypatch.setattr(spans, "intersects", lambda a, b: calls.append(1) or real(a, b))
+    assert not cc.intersecting(np.array([[500, 600]], dtype=np.uint64)).any()
+    assert len(calls) == 1
+    calls.clear()
+    cc.intersecting(np.array([[180, 190]], dtype=np.uint64))
+    assert len(calls) > 1
+
+
+def test_all_empty_covers_write_and_reopen(tmp_path):
+    ro = _opened(tmp_path, lambda r: None, [spans.EMPTY] * 4)
+    got = ChunkCovers.open(ro, "x")
+    assert got.offsets.tolist() == [0, 0, 0, 0, 0]
+    assert got.ranges.shape == (0, 2) and got.extent.shape == (0, 2)
+    assert not got.intersecting(np.array([[0, 2**63]], dtype=np.uint64)).any()
+
+
+def test_some_empty_covers_write_and_reopen(tmp_path):
+    per = [spans.EMPTY, np.array([[5, 9]], dtype=np.uint64), spans.EMPTY, spans.EMPTY]
+    got = ChunkCovers.open(_opened(tmp_path, lambda r: None, per), "x")
+    assert got.offsets.tolist() == [0, 0, 1, 1, 1]
+    assert got.intersecting(np.array([[6, 7]], dtype=np.uint64)).tolist() == [[False, True], [False, False]]
+
+
+def test_from_chunk_spans_refuses_too_many_covers():
+    with pytest.raises(ConventionError):
+        ChunkCovers.from_chunk_spans(_meta(), _per_chunk() + [spans.EMPTY])
