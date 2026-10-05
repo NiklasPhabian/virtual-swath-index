@@ -50,3 +50,13 @@ def coalesce(raw: np.ndarray) -> np.ndarray:
     start_idx = np.flatnonzero(starts)
     end_idx = np.concatenate((start_idx[1:], [len(lo)])) - 1
     return np.ascontiguousarray(np.stack((lo[start_idx], run_hi[end_idx]), axis=1), dtype=np.uint64)
+
+
+def intersects(a: np.ndarray, b: np.ndarray) -> bool:
+    a, b = validate(a), validate(b)
+    if a.shape[0] == 0 or b.shape[0] == 0:
+        return False
+    small, large = (a, b) if a.shape[0] <= b.shape[0] else (b, a)
+    j = np.searchsorted(large[:, 0], small[:, 1], side="right") - 1
+    hit = j >= 0
+    return bool(np.any(large[j[hit], 1] >= small[hit, 0]))

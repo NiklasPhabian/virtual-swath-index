@@ -45,3 +45,19 @@ def test_coalesce_output_is_canonical_and_covers_same_positions():
 @given(raw_spans)
 def test_coalesce_matches_ruststare_oracle(oracle, raw):
     assert np.array_equal(spans.coalesce(raw), oracle.coalesce(raw))
+
+
+def test_intersects_examples():
+    a = np.array([[10, 20], [40, 50]], dtype=np.uint64)
+    assert spans.intersects(a, np.array([[20, 25]], dtype=np.uint64))
+    assert spans.intersects(a, np.array([[0, 10]], dtype=np.uint64))
+    assert not spans.intersects(a, np.array([[21, 39]], dtype=np.uint64))
+    assert not spans.intersects(a, spans.EMPTY)
+    assert not spans.intersects(spans.EMPTY, spans.EMPTY)
+
+
+@settings(max_examples=300)
+@given(raw_spans, raw_spans)
+def test_intersects_matches_ruststare_oracle(oracle, ra, rb):
+    a, b = spans.coalesce(ra), spans.coalesce(rb)
+    assert spans.intersects(a, b) == oracle.intersects(a, b)
