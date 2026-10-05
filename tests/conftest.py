@@ -1,0 +1,38 @@
+import numpy as np
+import pytest
+from hypothesis import strategies as st
+
+U64 = 2**64 - 1
+
+
+@pytest.fixture(scope="session")
+def oracle():
+    return pytest.importorskip("ruststare")
+
+
+def _pair(lo, width):
+    return (lo, min(lo + width, U64))
+
+
+def _to_array(pairs):
+    return np.array(pairs, dtype=np.uint64).reshape(-1, 2)
+
+
+# Raw, possibly overlapping/adjacent spans, biased to collide.
+raw_spans = st.lists(
+    st.tuples(st.integers(0, 2**20), st.integers(0, 2**12)).map(lambda t: _pair(*t)),
+    max_size=60,
+).map(_to_array)
+
+
+def _sid(face, path, level):
+    """Canonical STARE SID: face in bits 61:59, 2-bit path chunks below, level tag in bits 4:0."""
+    path &= (1 << (2 * level)) - 1
+    return (face << 59) | (path << (59 - 2 * level)) | level
+
+
+sids = st.lists(
+    st.tuples(st.integers(0, 7), st.integers(0, 2**54 - 1), st.integers(0, 27)).map(lambda t: _sid(*t)),
+    min_size=1,
+    max_size=40,
+).map(lambda xs: np.array(xs, dtype=np.uint64))
