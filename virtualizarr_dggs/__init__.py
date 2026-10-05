@@ -2,5 +2,6 @@
 
 from . import spans
 from .convention import ChunkCoverMeta, ConventionError
+from .covers import ChunkCovers
 
-__all__ = ["ChunkCoverMeta", "ConventionError", "spans"]
+__all__ = ["ChunkCoverMeta", "ChunkCovers", "ConventionError", "spans"]
