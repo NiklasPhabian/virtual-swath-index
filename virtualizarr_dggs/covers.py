@@ -5,9 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+import zarr
 
 from . import spans
-from .convention import ChunkCoverMeta, ConventionError
+from .convention import CONVENTION_NAME, ZARR_CONVENTIONS_ENTRY, ChunkCoverMeta, ConventionError
 
 
 @dataclass(frozen=True)
@@ -42,3 +43,49 @@ class ChunkCovers:
             c = self.chunk(k)
             mask[k] = c.shape[0] > 0 and spans.intersects(c, region)
         return mask.reshape(grid)
+
+    def write(self, root: zarr.Group, group_path: str) -> None:
+        g = root.require_group(group_path)
+        for name, arr in (("offsets", self.offsets), ("ranges", self.ranges), ("extent", self.extent)):
+            chunks = tuple(max(1, min(s, 1 << 16)) for s in arr.shape)
+            z = g.create_array(name, shape=arr.shape, chunks=chunks, dtype=arr.dtype, overwrite=True)
+            if arr.size:
+                z[...] = arr
+        g.attrs.update({"zarr_conventions": [ZARR_CONVENTIONS_ENTRY], CONVENTION_NAME: self.meta.to_attrs()})
+        for name in self.meta.arrays:
+            if name in root:
+                root[name].attrs[CONVENTION_NAME] = group_path
+
+    @classmethod
+    def open(cls, root: zarr.Group, array_name: str) -> "ChunkCovers":
+        arr = root[array_name]
+        path = arr.attrs.get(CONVENTION_NAME)
+        if not isinstance(path, str):
+            raise ConventionError(f"{array_name!r} has no {CONVENTION_NAME} pointer")
+        g = root[path]
+        meta = ChunkCoverMeta.from_attrs(g.attrs[CONVENTION_NAME])
+        if tuple(arr.shape) != meta.chunk_grid_shape or tuple(arr.chunks) != meta.chunk_shape:
+            raise ConventionError(
+                f"{array_name!r} shape/chunks {arr.shape}/{arr.chunks} do not match "
+                f"cover grid {meta.chunk_grid_shape}/{meta.chunk_shape}"
+            )
+        offsets = np.asarray(g["offsets"][...], dtype=np.int64)
+        ranges = np.asarray(g["ranges"][...], dtype=np.uint64).reshape(-1, 2)
+        extent = np.asarray(g["extent"][...], dtype=np.uint64).reshape(-1, 2)
+        n = meta.n_chunks()
+        if (
+            offsets.shape != (n + 1,)
+            or offsets[0] != 0
+            or offsets[-1] != ranges.shape[0]
+            or np.any(np.diff(offsets) < 0)
+        ):
+            raise ConventionError("offsets are not a valid CSR row pointer for this chunk grid")
+        try:
+            for k in range(n):
+                spans.validate(ranges[offsets[k]:offsets[k + 1]])
+            spans.validate(extent)
+        except spans.SpansError as e:
+            raise ConventionError(str(e)) from e
+        if not np.array_equal(extent, spans.coalesce(ranges)):
+            raise ConventionError("extent is not the union of the chunk covers")
+        return cls(meta, offsets, ranges, extent)
