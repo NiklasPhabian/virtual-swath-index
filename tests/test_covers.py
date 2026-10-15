@@ -9,7 +9,7 @@ from virtualizarr_dggs.covers import ChunkCovers
 
 
 def _meta():
-    return ChunkCoverMeta(scheme="stare", chunk_grid_shape=(4, 6), chunk_shape=(2, 3),
+    return ChunkCoverMeta(scheme="stare", array_shape=(4, 6), chunk_shape=(2, 3),
                           geolocation={"lat": "lat", "lon": "lon"},
                           cover={"strategy": "hull", "level": 10, "dilation_level": 13},
                           arrays=("x",))
@@ -66,7 +66,8 @@ def test_write_then_open_round_trips_through_icechunk(tmp_path):
 
     ro = zarr.open_group(repo.readonly_session("main").store, mode="r")
     assert ro["x"].attrs["dggs_chunk_cover"] == "dggs_chunk_covers/g0"
-    assert ro["dggs_chunk_covers/g0"].attrs["zarr_conventions"][0]["name"] == "dggs_chunk_cover"
+    assert [c["name"] for c in ro.attrs["zarr_conventions"]] == ["dggs_chunk_cover"]
+    assert "zarr_conventions" not in ro["dggs_chunk_covers/g0"].attrs
     got = ChunkCovers.open(ro, "x")
     assert got.meta == cc.meta
     assert np.array_equal(got.offsets, cc.offsets)
@@ -81,6 +82,9 @@ def test_open_refuses_chunk_grid_mismatch(tmp_path):
     root.create_array("y", shape=(4, 6), chunks=(4, 6), dtype="f4")      # different chunking
     ChunkCovers.from_chunk_spans(_meta(), _per_chunk()).write(root, "dggs_chunk_covers/g0")
     root["y"].attrs["dggs_chunk_cover"] = "dggs_chunk_covers/g0"      # a lie
+    g = root["dggs_chunk_covers/g0"]
+    attrs = g.attrs["dggs_chunk_cover"]
+    g.attrs["dggs_chunk_cover"] = {**attrs, "arrays": [*attrs["arrays"], "y"]}   # listed, so only the grid check can refuse
     session.commit("bad")
     ro = zarr.open_group(repo.readonly_session("main").store, mode="r")
     with pytest.raises(ConventionError):
@@ -128,6 +132,12 @@ def _replace(root, name, data, dtype):
         name, shape=data.shape, chunks=tuple(max(1, s) for s in data.shape), dtype=data.dtype, overwrite=True)
     if data.size:
         z[...] = data
+
+
+def _list_array(root, name):
+    g = root["dggs_chunk_covers/g0"]
+    attrs = g.attrs["dggs_chunk_cover"]
+    g.attrs["dggs_chunk_cover"] = {**attrs, "arrays": [*attrs["arrays"], name]}
 
 
 def _refuses(ro, name="x"):
@@ -223,8 +233,8 @@ def test_open_refuses_companion_that_is_a_group(tmp_path):
 def test_intersecting_skips_chunk_scan_when_region_outside_extent(monkeypatch):
     cc = ChunkCovers.from_chunk_spans(_meta(), _per_chunk())
     calls = []
-    real = spans.intersects
-    monkeypatch.setattr(spans, "intersects", lambda a, b: calls.append(1) or real(a, b))
+    real = spans.intersects_canonical
+    monkeypatch.setattr(spans, "intersects_canonical", lambda a, b: calls.append(1) or real(a, b))
     assert not cc.intersecting(np.array([[500, 600]], dtype=np.uint64)).any()
     assert len(calls) == 1
     calls.clear()
@@ -250,3 +260,111 @@ def test_some_empty_covers_write_and_reopen(tmp_path):
 def test_from_chunk_spans_refuses_too_many_covers():
     with pytest.raises(ConventionError):
         ChunkCovers.from_chunk_spans(_meta(), _per_chunk() + [spans.EMPTY])
+
+
+def test_intersecting_validates_region_once_not_per_chunk(monkeypatch):
+    cc = ChunkCovers.from_chunk_spans(_meta(), _per_chunk())
+    calls = []
+    real = spans.validate
+    monkeypatch.setattr(spans, "validate", lambda a: calls.append(1) or real(a))
+    assert cc.intersecting(np.array([[180, 190]], dtype=np.uint64)).tolist() == [[False, True], [False, True]]
+    assert len(calls) == 1
+    with pytest.raises(spans.SpansError):
+        cc.intersecting(np.array([[5, 1]], dtype=np.uint64))
+
+
+def _csr(offsets, ranges, extent):
+    return (np.array(offsets, dtype=np.int64), np.array(ranges, dtype=np.uint64).reshape(-1, 2),
+            np.array(extent, dtype=np.uint64).reshape(-1, 2))
+
+
+GOOD = ([0, 1, 2, 2, 4], [[0, 20], [100, 200], [150, 300], [400, 450]], [[0, 20], [100, 300], [400, 450]])
+
+
+def test_direct_construction_accepts_valid_csr():
+    cc = ChunkCovers(_meta(), *_csr(*GOOD))
+    assert cc.chunk(3).tolist() == [[150, 300], [400, 450]]
+
+
+@pytest.mark.parametrize("args", [
+    _csr([0, 5, 1, 1, 1], [[0, 20]], [[0, 20]]),                      # decreasing, end != len(ranges)
+    _csr([0, 1, 0, 2, 4], *GOOD[1:]),                                 # decreasing only
+    _csr([1, 1, 2, 2, 4], *GOOD[1:]),                                 # does not start at 0
+    _csr([0, 1, 2, 4], *GOOD[1:]),                                    # wrong length for 4 chunks
+    _csr([0, 1, 2, 2, 3], *GOOD[1:]),                                 # end != len(ranges)
+    _csr([0, 2, 2, 2, 2], [[0, 10], [11, 20]], [[0, 20]]),            # non-canonical chunk slice
+    _csr(GOOD[0], GOOD[1], [[0, 20], [100, 300]]),                    # extent not the union
+    (np.array(GOOD[0], dtype=np.int32), *_csr(*GOOD)[1:]),            # offsets dtype
+    (_csr(*GOOD)[0], np.array(GOOD[1], dtype=np.int64), _csr(*GOOD)[2]),  # ranges dtype
+    (_csr(*GOOD)[0], _csr(*GOOD)[1].ravel(), _csr(*GOOD)[2]),         # ranges shape
+    (GOOD[0], *_csr(*GOOD)[1:]),                                      # offsets not an array
+])
+def test_direct_construction_refuses_broken_csr(args):
+    with pytest.raises(ConventionError):
+        ChunkCovers(_meta(), *args)
+
+
+def _fresh_root(tmp_path, **arrays):
+    session = _repo(tmp_path).writable_session("main")
+    root = zarr.group(store=session.store, overwrite=True)
+    for name, (shape, chunks) in arrays.items():
+        root.create_array(name, shape=shape, chunks=chunks, dtype="f4")
+    return root
+
+
+@pytest.mark.parametrize("arrays", [
+    {},                                                               # listed array missing
+    {"x": ((4, 6), (4, 6))},                                          # wrong chunks
+    {"x": ((4, 7), (2, 3))},                                          # wrong shape
+])
+def test_write_refuses_listed_array_not_matching_cover_grid(tmp_path, arrays):
+    root = _fresh_root(tmp_path, **arrays)
+    with pytest.raises(ConventionError):
+        ChunkCovers.from_chunk_spans(_meta(), _per_chunk()).write(root, "dggs_chunk_covers/g0")
+    assert "dggs_chunk_covers" not in root
+    assert "zarr_conventions" not in root.attrs
+
+
+def test_write_refuses_listed_name_that_is_a_group(tmp_path):
+    root = _fresh_root(tmp_path)
+    root.create_group("x")
+    with pytest.raises(ConventionError):
+        ChunkCovers.from_chunk_spans(_meta(), _per_chunk()).write(root, "dggs_chunk_covers/g0")
+    assert "dggs_chunk_covers" not in root
+
+
+def test_write_checks_every_listed_array_before_writing(tmp_path):
+    meta = ChunkCoverMeta(scheme="stare", array_shape=(4, 6), chunk_shape=(2, 3),
+                          geolocation={"lat": "lat", "lon": "lon"}, cover={"strategy": "hull"},
+                          arrays=("x", "y"))
+    root = _fresh_root(tmp_path, x=((4, 6), (2, 3)), y=((4, 6), (4, 6)))
+    with pytest.raises(ConventionError):
+        ChunkCovers.from_chunk_spans(meta, _per_chunk()).write(root, "dggs_chunk_covers/g0")
+    assert "dggs_chunk_covers" not in root
+    assert "dggs_chunk_cover" not in root["x"].attrs
+
+
+def test_write_appends_to_existing_root_zarr_conventions_once(tmp_path):
+    root = _fresh_root(tmp_path, x=((4, 6), (2, 3)))
+    other = {"name": "dggs", "description": "pre-existing"}
+    root.attrs["zarr_conventions"] = [other]
+    cc = ChunkCovers.from_chunk_spans(_meta(), _per_chunk())
+    cc.write(root, "dggs_chunk_covers/g0")
+    cc.write(root, "dggs_chunk_covers/g0")
+    names = [c["name"] for c in root.attrs["zarr_conventions"]]
+    assert names == ["dggs", "dggs_chunk_cover"]
+    assert root.attrs["zarr_conventions"][0] == other
+
+
+def test_open_refuses_array_not_listed_in_meta_arrays(tmp_path):
+    def mutate(r):
+        r.create_array("y", shape=(4, 6), chunks=(2, 3), dtype="f4")
+        r["y"].attrs["dggs_chunk_cover"] = "dggs_chunk_covers/g0"     # same grid, but unlisted
+    _refuses(_opened(tmp_path, mutate), "y")
+
+
+def test_open_refuses_name_that_is_a_group(tmp_path):
+    def mutate(r):
+        r.create_group("y").attrs["dggs_chunk_cover"] = "dggs_chunk_covers/g0"
+        _list_array(r, "y")                                          # listed, so only the type check can refuse
+    _refuses(_opened(tmp_path, mutate), "y")

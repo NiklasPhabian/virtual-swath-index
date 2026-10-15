@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 EMPTY = np.zeros((0, 2), dtype=np.uint64)
+EMPTY.flags.writeable = False
 
 
 class SpansError(ValueError):
@@ -38,7 +39,7 @@ def coalesce(raw: np.ndarray) -> np.ndarray:
     if a.dtype != np.uint64 or a.ndim != 2 or a.shape[1] != 2:
         raise SpansError(f"expected uint64 (n, 2), got {a.dtype} {a.shape}")
     if a.shape[0] == 0:
-        return EMPTY
+        return EMPTY.copy()
     if np.any(a[:, 0] > a[:, 1]):
         raise SpansError("inverted span (lo > hi)")
     a = a[np.argsort(a[:, 0], kind="stable")]
@@ -53,7 +54,11 @@ def coalesce(raw: np.ndarray) -> np.ndarray:
 
 
 def intersects(a: np.ndarray, b: np.ndarray) -> bool:
-    a, b = validate(a), validate(b)
+    return intersects_canonical(validate(a), validate(b))
+
+
+def intersects_canonical(a: np.ndarray, b: np.ndarray) -> bool:
+    """`intersects` without validation; both operands must already be canonical."""
     if a.shape[0] == 0 or b.shape[0] == 0:
         return False
     small, large = (a, b) if a.shape[0] <= b.shape[0] else (b, a)

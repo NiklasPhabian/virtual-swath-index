@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
+
 CONVENTION_NAME = "dggs_chunk_cover"
 CONVENTION_VERSION = "0.1"
 POSITION_ENCODINGS = {"stare": "sid_span_v1", "s2": "leaf_range_v1"}
@@ -21,25 +23,43 @@ class ConventionError(ValueError):
 
 @dataclass(frozen=True)
 class ChunkCoverMeta:
+    """Validated on construction; `chunk_grid.shape` in the JSON is `array_shape` here."""
+
     scheme: str
-    chunk_grid_shape: tuple[int, ...]
+    array_shape: tuple[int, ...]
     chunk_shape: tuple[int, ...]
     geolocation: dict[str, str]
     cover: dict
     arrays: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        if self.scheme not in POSITION_ENCODINGS:
+        if not isinstance(self.scheme, str) or self.scheme not in POSITION_ENCODINGS:
             raise ConventionError(f"unknown dggs.name {self.scheme!r}")
-        if len(self.chunk_grid_shape) != len(self.chunk_shape):
+        array_shape = _dims(self.array_shape, "chunk_grid.shape")
+        chunk_shape = _dims(self.chunk_shape, "chunk_grid.chunk_shape")
+        if len(array_shape) != len(chunk_shape):
             raise ConventionError("chunk_grid.shape and chunk_shape have different rank")
-        if any(d <= 0 for d in (*self.chunk_grid_shape, *self.chunk_shape)):
-            raise ConventionError("dimensions must be positive")
-        if set(self.geolocation) != {"lat", "lon"}:
+        geo = self.geolocation
+        if not isinstance(geo, dict) or set(geo) != {"lat", "lon"}:
             raise ConventionError("geolocation must name exactly 'lat' and 'lon'")
+        if not all(isinstance(v, str) for v in geo.values()):
+            raise ConventionError("geolocation values must be strings")
+        cover = self.cover
+        if not isinstance(cover, dict) or not isinstance(cover.get("strategy"), str):
+            raise ConventionError("cover must be an object with a string strategy")
+        if not all(_is_int(cover[k]) for k in ("level", "dilation_level") if k in cover):
+            raise ConventionError("cover.level and cover.dilation_level must be integers")
+        arrays = self.arrays
+        if not isinstance(arrays, (list, tuple)) or not arrays or not all(isinstance(a, str) for a in arrays):
+            raise ConventionError("arrays must be a non-empty list of strings")
+        object.__setattr__(self, "array_shape", array_shape)
+        object.__setattr__(self, "chunk_shape", chunk_shape)
+        object.__setattr__(self, "geolocation", dict(geo))
+        object.__setattr__(self, "cover", dict(cover))
+        object.__setattr__(self, "arrays", tuple(arrays))
 
     def chunks_per_axis(self) -> tuple[int, ...]:
-        return tuple(math.ceil(s / c) for s, c in zip(self.chunk_grid_shape, self.chunk_shape))
+        return tuple(math.ceil(s / c) for s, c in zip(self.array_shape, self.chunk_shape))
 
     def n_chunks(self) -> int:
         return math.prod(self.chunks_per_axis())
@@ -52,7 +72,7 @@ class ChunkCoverMeta:
                 "refinement_level": None,
                 "position_encoding": POSITION_ENCODINGS[self.scheme],
             },
-            "chunk_grid": {"shape": list(self.chunk_grid_shape), "chunk_shape": list(self.chunk_shape)},
+            "chunk_grid": {"shape": list(self.array_shape), "chunk_shape": list(self.chunk_shape)},
             "geolocation": dict(self.geolocation),
             "cover": dict(self.cover),
             "arrays": list(self.arrays),
@@ -60,54 +80,54 @@ class ChunkCoverMeta:
 
     @classmethod
     def from_attrs(cls, attrs: dict) -> "ChunkCoverMeta":
-        top = _mapping(attrs, "attributes", {"version", "dggs", "chunk_grid", "geolocation", "cover", "arrays"})
-        if top["version"] != CONVENTION_VERSION:
-            raise ConventionError(f"unsupported version {top['version']!r}")
-        dggs = _mapping(top["dggs"], "dggs", {"name", "refinement_level", "position_encoding"})
-        name = dggs["name"]
-        if name not in POSITION_ENCODINGS:
-            raise ConventionError(f"unknown dggs.name {name!r}")
-        if dggs["position_encoding"] != POSITION_ENCODINGS[name]:
-            raise ConventionError("position_encoding does not match dggs.name")
-        if dggs["refinement_level"] is not None:
-            raise ConventionError("refinement_level must be null for multi-resolution covers")
-        grid = _mapping(top["chunk_grid"], "chunk_grid", {"shape", "chunk_shape"})
-        geolocation = _mapping(top["geolocation"], "geolocation", {"lat", "lon"})
-        if not all(isinstance(v, str) for v in geolocation.values()):
-            raise ConventionError("geolocation values must be strings")
-        cover = _mapping(top["cover"], "cover", {"strategy", "level", "dilation_level"})
-        if not isinstance(cover["strategy"], str):
-            raise ConventionError("cover.strategy must be a string")
-        if not (_is_int(cover["level"]) and _is_int(cover["dilation_level"])):
-            raise ConventionError("cover.level and cover.dilation_level must be integers")
-        arrays = top["arrays"]
-        if not isinstance(arrays, list) or not arrays or not all(isinstance(a, str) for a in arrays):
-            raise ConventionError("arrays must be a non-empty list of strings")
-        return cls(
-            scheme=name,
-            chunk_grid_shape=_int_tuple(grid["shape"], "chunk_grid.shape"),
-            chunk_shape=_int_tuple(grid["chunk_shape"], "chunk_grid.chunk_shape"),
-            geolocation=dict(geolocation),
-            cover=dict(cover),
-            arrays=tuple(arrays),
-        )
+        """Checks JSON structure here; field semantics are checked by the constructor."""
+        try:
+            top = _mapping(attrs, "attributes", {"version", "dggs", "chunk_grid", "geolocation", "cover", "arrays"})
+            if top["version"] != CONVENTION_VERSION:
+                raise ConventionError(f"unsupported version {top['version']!r}")
+            # dggs reuses the zarr-conventions/dggs object, so extra keys are allowed.
+            dggs = _mapping(top["dggs"], "dggs", {"name", "refinement_level", "position_encoding"}, exact=False)
+            if dggs["refinement_level"] is not None:
+                raise ConventionError("refinement_level must be null for multi-resolution covers")
+            grid = _mapping(top["chunk_grid"], "chunk_grid", {"shape", "chunk_shape"})
+            meta = cls(
+                scheme=dggs["name"],
+                array_shape=grid["shape"],
+                chunk_shape=grid["chunk_shape"],
+                geolocation=top["geolocation"],
+                cover=top["cover"],
+                arrays=top["arrays"],
+            )
+            if dggs["position_encoding"] != POSITION_ENCODINGS[meta.scheme]:
+                raise ConventionError("position_encoding does not match dggs.name")
+            return meta
+        except ConventionError:
+            raise
+        except (KeyError, TypeError, ValueError) as e:
+            raise ConventionError(f"malformed {CONVENTION_NAME} attributes: {e}") from e
 
 
 def _is_int(x: object) -> bool:
     return isinstance(x, int) and not isinstance(x, bool)
 
 
-def _mapping(obj: object, what: str, keys: set[str]) -> dict:
+def _mapping(obj: object, what: str, keys: set[str], exact: bool = True) -> dict:
     if not isinstance(obj, dict):
         raise ConventionError(f"{what} must be an object")
     if missing := keys - obj.keys():
         raise ConventionError(f"{what} is missing keys {sorted(missing)}")
-    if extra := obj.keys() - keys:
+    if exact and (extra := obj.keys() - keys):
         raise ConventionError(f"{what} has unknown keys {sorted(extra)}")
     return obj
 
 
-def _int_tuple(obj: object, what: str) -> tuple[int, ...]:
-    if not isinstance(obj, (list, tuple)) or not all(_is_int(x) for x in obj):
+def _dims(obj: object, what: str) -> tuple[int, ...]:
+    """Positive dimensions as Python ints; numpy integers are normalised, bools and floats refused."""
+    if not isinstance(obj, (list, tuple)) or not all(
+        isinstance(x, (int, np.integer)) and not isinstance(x, bool) for x in obj
+    ):
         raise ConventionError(f"{what} must be a list of integers")
-    return tuple(obj)
+    dims = tuple(int(x) for x in obj)
+    if any(d <= 0 for d in dims):
+        raise ConventionError(f"{what} dimensions must be positive")
+    return dims

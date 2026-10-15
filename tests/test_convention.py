@@ -1,10 +1,11 @@
+import numpy as np
 import pytest
 
 from virtualizarr_dggs.convention import CONVENTION_VERSION, ChunkCoverMeta, ConventionError
 
 
 def _meta(**over):
-    kw = dict(scheme="stare", chunk_grid_shape=(2030, 1354), chunk_shape=(203, 271),
+    kw = dict(scheme="stare", array_shape=(2030, 1354), chunk_shape=(203, 271),
               geolocation={"lat": "lat", "lon": "lon"},
               cover={"strategy": "hull", "level": 10, "dilation_level": 13},
               arrays=("sea_surface_temperature",))
@@ -44,10 +45,24 @@ def test_from_attrs_refuses_bad_metadata(mutate):
 @pytest.mark.parametrize("over", [
     dict(chunk_shape=(203,)),
     dict(chunk_shape=(0, 271)),
-    dict(chunk_grid_shape=(-1, 1354)),
+    dict(array_shape=(-1, 1354)),
     dict(geolocation={"lat": "lat"}),
     dict(geolocation={"lat": "lat", "lon": "lon", "alt": "alt"}),
     dict(scheme="h3"),
+    dict(array_shape=(True, 1354)),
+    dict(array_shape=(2030.0, 1354)),
+    dict(array_shape=[np.float64(2030), 1354]),
+    dict(chunk_shape=5),
+    dict(geolocation={"lat": 1, "lon": "lon"}),
+    dict(geolocation=[("lat", "lat"), ("lon", "lon")]),
+    dict(cover={"level": 10}),
+    dict(cover={"strategy": 3}),
+    dict(cover={"strategy": "hull", "level": True}),
+    dict(cover={"strategy": "hull", "dilation_level": 13.0}),
+    dict(cover="hull"),
+    dict(arrays=()),
+    dict(arrays="sst"),
+    dict(arrays=("sst", 1)),
 ])
 def test_construction_refuses_nonconforming_fields(over):
     with pytest.raises(ConventionError):
@@ -56,9 +71,7 @@ def test_construction_refuses_nonconforming_fields(over):
 
 @pytest.mark.parametrize("mutate", [
     lambda a: a.update(extra=1),
-    lambda a: a["dggs"].update(extra=1),
     lambda a: a["chunk_grid"].update(extra=1),
-    lambda a: a["cover"].update(extra=1),
     lambda a: a["geolocation"].update(alt="alt"),
     lambda a: a["chunk_grid"].update(shape=[2030.7, 1354]),
     lambda a: a["chunk_grid"].update(shape=[True, 1354]),
@@ -67,7 +80,6 @@ def test_construction_refuses_nonconforming_fields(over):
     lambda a: a["cover"].update(level="10"),
     lambda a: a["cover"].update(dilation_level=13.5),
     lambda a: a["cover"].update(level=True),
-    lambda a: a["cover"].pop("level"),
     lambda a: a.update(arrays=[]),
     lambda a: a.update(arrays="sst"),
     lambda a: a.update(arrays=[1]),
@@ -84,3 +96,22 @@ def test_from_attrs_refuses_strictly_malformed_object(mutate):
 def test_from_attrs_refuses_non_dict():
     with pytest.raises(ConventionError):
         ChunkCoverMeta.from_attrs("nope")
+
+
+def test_construction_normalises_numpy_integer_dims_to_int():
+    m = _meta(array_shape=(np.int64(2030), np.int32(1354)), chunk_shape=[203, 271])
+    assert m.array_shape == (2030, 1354) and m.chunk_shape == (203, 271)
+    assert all(type(d) is int for d in (*m.array_shape, *m.chunk_shape))
+    assert ChunkCoverMeta.from_attrs(m.to_attrs()) == m
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda a: a["cover"].update(extra=1),
+    lambda a: a["dggs"].update(extra=1),
+    lambda a: a["cover"].update(strategy="cells") or a["cover"].pop("dilation_level"),
+])
+def test_from_attrs_accepts_open_cover_and_dggs_keys(mutate):
+    a = _meta().to_attrs()
+    mutate(a)
+    m = ChunkCoverMeta.from_attrs(a)
+    assert m.cover == a["cover"]
