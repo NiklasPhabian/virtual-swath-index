@@ -115,3 +115,12 @@ def test_from_attrs_accepts_open_cover_and_dggs_keys(mutate):
     mutate(a)
     m = ChunkCoverMeta.from_attrs(a)
     assert m.cover == a["cover"]
+
+
+def test_from_attrs_refuses_version_0_1():
+    attrs = ChunkCoverMeta(
+        scheme="stare", array_shape=(4, 6), chunk_shape=(2, 3), geolocation={"lat": "lat", "lon": "lon"},
+        cover={"strategy": "hull"}, arrays=("x",)).to_attrs()
+    assert CONVENTION_VERSION == "0.2"
+    with pytest.raises(ConventionError):
+        ChunkCoverMeta.from_attrs({**attrs, "version": "0.1"})

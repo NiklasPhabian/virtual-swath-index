@@ -400,3 +400,93 @@ def test_write_to_store_never_creates_a_root(tmp_path):
     session = _repo(tmp_path).writable_session("main")
     with pytest.raises(ConventionError):
         ChunkCovers.from_chunk_spans(_meta(), _per_chunk()).write(session.store, "dggs_chunk_covers/g0")
+
+
+def test_from_chunk_spans_builds_one_block_whose_extent_is_the_root_extent():
+    cc = ChunkCovers.from_chunk_spans(_meta(), _per_chunk())
+    assert cc.n_blocks() == 1
+    assert cc.block_offsets.tolist() == [0, 4] and cc.block_offsets.dtype == np.int64
+    assert cc.block_extent_offsets.tolist() == [0, cc.extent.shape[0]]
+    assert np.array_equal(cc.block_extent(0), cc.extent)
+
+
+def _two_blocks():
+    # Block 0 = chunks 0,1 ; block 1 = chunks 2,3 (see _per_chunk).
+    offsets, ranges, extent = _csr(*GOOD)
+    block_extents = np.array([[0, 20], [100, 200], [150, 300], [400, 450]], dtype=np.uint64)
+    return (offsets, ranges, extent, np.array([0, 2, 4], dtype=np.int64),
+            np.array([0, 2, 4], dtype=np.int64), block_extents)
+
+
+def test_direct_construction_accepts_two_blocks():
+    cc = ChunkCovers(_meta(), *_two_blocks())
+    assert cc.n_blocks() == 2
+    assert cc.block_extent(1).tolist() == [[150, 300], [400, 450]]
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda a: a.__setitem__(3, np.array([0, 4], dtype=np.int64)),                 # block_offsets inconsistent with block_extents
+    lambda a: a.__setitem__(3, np.array([0, 2, 2, 4], dtype=np.int64)),           # empty block
+    lambda a: a.__setitem__(3, np.array([0, 2, 3], dtype=np.int64)),              # does not end at n_chunks
+    lambda a: a.__setitem__(3, np.array([1, 2, 4], dtype=np.int64)),              # does not start at 0
+    lambda a: a.__setitem__(3, np.array([0, 2, 4], dtype=np.int32)),              # dtype
+    lambda a: a.__setitem__(4, np.array([0, 3, 4], dtype=np.int64)),              # block extent slice wrong
+    lambda a: a.__setitem__(4, np.array([0, 2, 3], dtype=np.int64)),              # end != len(block_extents)
+    lambda a: a.__setitem__(5, np.array([[0, 20], [100, 200], [150, 300], [400, 451]], dtype=np.uint64)),  # not the union
+    lambda a: a.__setitem__(5, np.array([[0, 20], [100, 200], [150, 300], [400, 450]], dtype=np.int64)),   # dtype
+    lambda a: a.__setitem__(2, np.array([[0, 20], [100, 450]], dtype=np.uint64)),  # root extent not union of block extents
+    lambda a: a.__setitem__(4, None),                                               # partial None
+])
+def test_direct_construction_refuses_broken_blocks(mutate):
+    args = list(_two_blocks())
+    mutate(args)
+    with pytest.raises(ConventionError):
+        ChunkCovers(_meta(), *args)
+
+
+def test_intersecting_skips_chunks_of_blocks_whose_extent_misses(monkeypatch):
+    cc = ChunkCovers(_meta(), *_two_blocks())
+    calls = []
+    real = spans.intersects_canonical
+    monkeypatch.setattr(spans, "intersects_canonical", lambda a, b: calls.append(1) or real(a, b))
+    # Region [420, 430] lies only in block 1: root extent + 2 block extents + 2 chunks of block 1.
+    mask = cc.intersecting(np.array([[420, 430]], dtype=np.uint64), "stare")
+    assert mask.tolist() == [[False, False], [False, True]]
+    assert len(calls) == 1 + 2 + 2
+
+
+def test_write_then_open_round_trips_blocks(tmp_path):
+    repo = _repo(tmp_path)
+    session = repo.writable_session("main")
+    root = _root_with_array(session)
+    cc = ChunkCovers(_meta(), *_two_blocks())
+    cc.write(root, "dggs_chunk_covers/g0")
+    session.commit("covers")
+    got = ChunkCovers.open(zarr.open_group(repo.readonly_session("main").store, mode="r"), "x")
+    for name in ("block_offsets", "block_extent_offsets", "block_extents"):
+        assert np.array_equal(getattr(got, name), getattr(cc, name)), name
+
+
+@pytest.mark.parametrize("name", ["block_offsets", "block_extent_offsets", "block_extents"])
+def test_open_refuses_missing_block_array(tmp_path, name):
+    repo = _repo(tmp_path)
+    session = repo.writable_session("main")
+    root = _root_with_array(session)
+    cc = ChunkCovers(_meta(), *_two_blocks())
+    cc.write(root, "dggs_chunk_covers/g0")
+    del root["dggs_chunk_covers/g0"][name]
+    session.commit("m")
+    ro = zarr.open_group(repo.readonly_session("main").store, mode="r")
+    _refuses(ro)
+
+
+def test_open_refuses_block_extents_not_matching_chunks(tmp_path):
+    repo = _repo(tmp_path)
+    session = repo.writable_session("main")
+    root = _root_with_array(session)
+    cc = ChunkCovers(_meta(), *_two_blocks())
+    cc.write(root, "dggs_chunk_covers/g0")
+    _replace(root, "block_extents", [[0, 20], [100, 300], [400, 451]], np.uint64)
+    session.commit("m")
+    ro = zarr.open_group(repo.readonly_session("main").store, mode="r")
+    _refuses(ro)

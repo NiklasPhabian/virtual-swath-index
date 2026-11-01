@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 CONVENTION_NAME = "dggs_chunk_cover"
-CONVENTION_VERSION = "0.1"
+CONVENTION_VERSION = "0.2"
 POSITION_ENCODINGS = {"stare": "sid_span_v1", "s2": "leaf_range_v1"}
 ZARR_CONVENTIONS_ENTRY = {
     "name": CONVENTION_NAME,
