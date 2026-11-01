@@ -139,3 +139,40 @@ def test_dilated_hull_ring_contains_every_sample_at_least_delta_inside(lat, lon)
     assert np.all(ring @ n.T >= -1e-12)
     steps = np.arccos(np.clip(np.einsum("ij,ij->i", ring, np.roll(ring, -1, axis=0)), -1, 1))
     assert steps.min() >= 1e-9
+
+
+@pytest.mark.parametrize("n_verts, expected_msg", [
+    (2, "dilate needs a ring of at least three vertices"),
+    (1, "dilate needs a ring of at least three vertices"),
+])
+def test_dilate_rejects_degenerate_rings(n_verts, expected_msg):
+    """dilate with <3 vertices raises HullError."""
+    if n_verts == 1:
+        ring = hull.unit_vectors(np.array([10.0]), np.array([20.0]))
+    else:
+        ring = hull.unit_vectors(np.array([10.0, 11.0]), np.array([20.0, 21.0]))
+    with pytest.raises(hull.HullError, match=expected_msg):
+        hull.dilate(ring, np.radians(0.1))
+
+
+def test_dilate_rejects_dilation_too_large_for_corner():
+    """dilate with insufficient corner angle for large delta raises HullError."""
+    # A 3-vertex ring with a small corner angle (acute triangle)
+    ring = hull.unit_vectors(
+        np.array([0.0, 1.0, 0.5]),
+        np.array([0.0, 0.0, 0.3])
+    )
+    # Large delta that exceeds the corner capacity
+    with pytest.raises(hull.HullError, match="dilation too large"):
+        hull.dilate(ring, np.radians(60.0))
+
+
+@pytest.mark.parametrize("radius, expected_msg", [
+    (0.0, "hexagon radius"),
+    (np.pi / 2, "hexagon radius"),
+])
+def test_hexagon_rejects_invalid_radius(radius, expected_msg):
+    """hexagon with radius ≤0 or ≥π/2 raises HullError."""
+    c, e1, e2, _ = hull.project(hull.unit_vectors(np.array([40.0]), np.array([-100.0])))
+    with pytest.raises(hull.HullError, match=expected_msg):
+        hull.hexagon(c, e1, e2, radius)
