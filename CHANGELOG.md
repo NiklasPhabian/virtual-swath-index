@@ -86,6 +86,25 @@ tests missed them.
   area-like quantity, and no test used a thin jittered sliver. *Fix:* drop
   only when the height `cross/|next − prev| <= rel_eps·scale`; the
   property test's tolerance is now a distance too.
+- **`build` failed at fine `dilation_level` (≥ 16).** `dilated_hull_ring`'s
+  vertex 8-gons have edges ~4e-5 rad long at `dilation_level` 16 and
+  shorter above it; `ruststare.convex_cover` raised `ValueError: polygon is
+  not convex and counter-clockwise` for the `mid` swath and a 203×271
+  MODIS-like chunk at dilation 16, 17, 18, and for every swath at 27.
+  *Found by:* the final review probing fine dilation levels. *Missed
+  because:* no `build`/`hull` test exercised `dilation_level` past the
+  README's 9–13 range, where octagon edges are degrees wide, not
+  microradians. *Fix:* RustSTARE's `stare-geometry::build_constraints`
+  convexity check normalised the edge cross product before comparing
+  against a fixed tolerance, amplifying rounding noise at short edge
+  lengths into false rejections; it now tests the un-normalised triple
+  product against a fixed absolute tolerance instead (see RustSTARE
+  `CHANGELOG.md`). `tests/test_build.py` gains
+  `test_build_succeeds_at_fine_dilation_levels`, parametrized over `mid`/
+  `sparse` and `dilation_level` 16/18/20, which fails against the
+  pre-fix `ruststare` build and passes against the fixed one.
+  `dilated_hull_ring`'s docstring now states its containment bound as
+  `delta - O(1e-9 * extent)`, not exactly `delta` (N3).
 
 #### Fixed (defects found while implementing this increment)
 - **`convex_hull_2d`'s monotone chain popped on `cross <= eps`**, which drops

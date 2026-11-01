@@ -128,10 +128,13 @@ def _dedupe_ring(ring: np.ndarray, min_sep: float = 1e-9) -> np.ndarray:
 
 
 def dilated_hull_ring(xyz: np.ndarray, delta: float, k: int = 8) -> np.ndarray:
-    """Convex CCW ring of unit vectors containing every sample at least `delta` radians inside.
+    """Convex CCW ring of unit vectors containing every sample >= `delta` - O(1e-9 * extent) radians inside.
 
     The ring is the hull of a k-gon circumscribing the delta-disc about each planar-hull vertex, so it
-    contains the hull dilated by delta for any input (one point, a line, or a polygon).
+    contains the hull dilated by delta for any input (one point, a line, or a polygon). The bound is not
+    exactly `delta`: `convex_hull_2d`'s `rel_eps` vertex-drop and `_dedupe_ring`'s collapse each trade a
+    bounded amount of containment for numerical robustness, and these losses accumulate across the two
+    hull passes (ring construction, then re-hulling the dilated vertices).
     """
     xyz = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
     c, e1, e2, xy = project(xyz)

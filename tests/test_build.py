@@ -57,6 +57,18 @@ def test_every_pixel_dilation_cell_is_contained_by_its_chunk_cover(stare, name):
     _assert_pixel_cells_covered(stare, cc, lat, lon, DILATION, name)
 
 
+@pytest.mark.parametrize("dilation_level", [16, 18, 20])
+@pytest.mark.parametrize("name", ["mid", "sparse"])
+def test_build_succeeds_at_fine_dilation_levels(stare, name, dilation_level):
+    """At dilation_level >= 16, dilated_hull_ring's octagon edges are ~4e-5 rad or shorter;
+    this is a regression test for a RustSTARE convex_cover tolerance bug (fixed upstream in
+    stare-geometry's build_constraints) that rejected such fine, genuinely convex rings."""
+    lat, lon = _swaths()[name]
+    cc = build.build(lat, lon, CHUNK, scheme=stare, level=dilation_level, dilation_level=dilation_level,
+                      arrays=("sst",))
+    assert cc.meta.array_shape == SHAPE
+
+
 @pytest.mark.parametrize("level, dilation_level", [(12, 10), (13, 9)])
 @pytest.mark.parametrize("name", ["mid", "antimeridian"])
 def test_pixel_dilation_cell_is_covered_when_cover_is_finer_than_dilation(stare, name, level, dilation_level):
