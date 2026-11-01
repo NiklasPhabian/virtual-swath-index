@@ -1,0 +1,55 @@
+"""`hull` build strategy: per-chunk dilated spherical hull → Scheme.region_cover (increment-2 spec §4)."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+
+import numpy as np
+
+from . import hull, spans
+from .convention import ChunkCoverMeta, ConventionError
+from .covers import ChunkCovers
+from .schemes import Scheme
+
+
+def chunk_samples(lat: np.ndarray, lon: np.ndarray) -> np.ndarray | None:
+    """Boundary pixels when all are valid (the hull of a continuous image of a rectangle is the hull of its
+    boundary's image); otherwise every valid pixel; None if none is valid."""
+    valid = np.isfinite(lat) & np.isfinite(lon)
+    if not valid.any():
+        return None
+    edge = np.zeros(lat.shape, dtype=bool)
+    edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
+    pick = edge if valid[edge].all() else valid
+    return hull.unit_vectors(lat[pick], lon[pick])
+
+
+def build(lat: np.ndarray, lon: np.ndarray, chunk_shape: Sequence[int], *, scheme: Scheme, level: int,
+          dilation_level: int, arrays: Sequence[str], geolocation: Sequence[str] = ("lat", "lon")) -> ChunkCovers:
+    lat, lon = np.asarray(lat, dtype=np.float64), np.asarray(lon, dtype=np.float64)
+    if lat.ndim != 2 or lat.shape != lon.shape:
+        raise ConventionError(f"lat and lon must be 2-D arrays of equal shape, got {lat.shape} and {lon.shape}")
+    if not isinstance(scheme, Scheme):
+        raise ConventionError("scheme must implement the Scheme protocol")
+    if len(geolocation) != 2:
+        raise ConventionError("geolocation must name (lat, lon)")
+    delta = scheme.cell_radius(dilation_level)   # raises ValueError on a bad level
+    meta = ChunkCoverMeta(
+        scheme=scheme.name, array_shape=lat.shape, chunk_shape=tuple(chunk_shape),
+        geolocation={"lat": geolocation[0], "lon": geolocation[1]},
+        cover={"strategy": "hull", "level": int(level), "dilation_level": int(dilation_level)},
+        arrays=tuple(arrays),
+    )
+    c0, c1 = meta.chunk_shape
+    per_chunk = []
+    for i in range(meta.chunks_per_axis()[0]):
+        for j in range(meta.chunks_per_axis()[1]):
+            sl = (slice(i * c0, (i + 1) * c0), slice(j * c1, (j + 1) * c1))
+            pts = chunk_samples(lat[sl], lon[sl])
+            if pts is None:
+                per_chunk.append(spans.EMPTY)
+                continue
+            ring_lat, ring_lon = hull.to_latlon(hull.dilated_hull_ring(pts, delta))
+            per_chunk.append(scheme.region_cover(ring_lat, ring_lon, level))
+    return ChunkCovers.from_chunk_spans(meta, per_chunk)

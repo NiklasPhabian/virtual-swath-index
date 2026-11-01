@@ -92,6 +92,14 @@ class ChunkCovers:
         return cls(meta, offsets, ranges, spans.coalesce(ranges))
 
     @classmethod
+    def build(cls, lat, lon, chunk_shape, *, scheme, level, dilation_level, arrays, geolocation=("lat", "lon")):
+        """`hull` strategy; see `virtualizarr_dggs.build`."""
+        from .build import build  # build imports ChunkCovers
+
+        return build(lat, lon, chunk_shape, scheme=scheme, level=level, dilation_level=dilation_level,
+                     arrays=arrays, geolocation=geolocation)
+
+    @classmethod
     def concat(cls, parts: Sequence["ChunkCovers"]) -> "ChunkCovers":
         """Covers of arrays concatenated along axis 0; each part keeps its blocks."""
         parts = list(parts)
