@@ -61,3 +61,26 @@ def test_stare_cell_radius_halves_per_level_and_bounds_a_level_0_trixel(stare):
     assert stare.cell_radius(5) == pytest.approx(stare.cell_radius(4) / 2)
     # Level-0 circumradius is arccos(1/sqrt(3)); the bound must exceed it.
     assert stare.cell_radius(0) > math.acos(1 / math.sqrt(3))
+
+
+@pytest.mark.parametrize("level", [8, 16])
+def test_stare_cell_radius_bounds_sampled_trixels(stare, level):
+    """No vertex API: sample each trixel densely around a random point and check its sampled extent. The
+    trixel fits a disc of radius cell_radius about its sample centroid, and its diameter is within
+    2*cell_radius — the bound build relies on (edges are ~1.5x cell_radius, so this is not an edge bound)."""
+    from virtualizarr_dggs import hull
+
+    bound = stare.cell_radius(level)
+    rng = np.random.default_rng(level)
+    for p in hull._normalise(rng.normal(size=(200, 3))):
+        e1, e2 = hull._tangent_basis(p)
+        r = 2.5 * bound * np.sqrt(rng.uniform(size=5000))
+        th = rng.uniform(0.0, 2 * np.pi, size=5000)
+        q = np.cos(r)[:, None] * p + np.sin(r)[:, None] * (np.cos(th)[:, None] * e1 + np.sin(th)[:, None] * e2)
+        q = np.vstack((p, hull._normalise(q)))
+        lo_bound = stare.spans(stare.cells(*hull.to_latlon(q), level))[:, 0]
+        cell = q[lo_bound == lo_bound[0]]
+        assert cell.shape[0] > 20
+        centre = hull._normalise(cell.mean(axis=0))
+        assert np.arccos(np.clip(cell @ centre, -1, 1)).max() <= bound
+        assert np.arccos(np.clip(cell @ cell.T, -1, 1)).max() <= 2 * bound

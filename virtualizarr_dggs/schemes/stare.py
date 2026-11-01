@@ -43,5 +43,7 @@ class StareScheme:
         return ruststare.convex_cover(_f64(lat).ravel(), _f64(lon).ravel(), level)
 
     def cell_radius(self, level: int) -> float:
-        # Level-0 trixel edge is 90 deg and halves per level; circumradius < longest edge.
+        # Upper bound on a level-L trixel's circumradius; measured maximum ≈ 0.90× this bound. Trixel edges do
+        # NOT halve exactly — the longest edge at level L is ≈ 1.56× this value — so this is a circumradius
+        # bound only.
         return (math.pi / 2) / 2 ** self._level(level)

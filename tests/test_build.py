@@ -36,20 +36,54 @@ def _chunk_slices(shape, chunk):
             yield slice(i, i + chunk[0]), slice(j, j + chunk[1])
 
 
+def _assert_pixel_cells_covered(stare, cc, lat, lon, cell_level, name):
+    for k, (si, sj) in enumerate(_chunk_slices(lat.shape, cc.meta.chunk_shape)):
+        la, lo = lat[si, sj], lon[si, sj]
+        ok = np.isfinite(la) & np.isfinite(lo)
+        if not ok.any():
+            assert cc.chunk(k).shape[0] == 0
+            continue
+        pixel_spans = stare.spans(stare.cells(la[ok], lo[ok], cell_level))
+        covered = spans.contains(cc.chunk(k), pixel_spans)
+        assert covered.all(), f"{name} chunk {k}: {np.count_nonzero(~covered)} uncovered pixel cells"
+
+
 @pytest.mark.parametrize("name", ["mid", "antimeridian", "pole", "ragged", "sparse"])
 def test_every_pixel_dilation_cell_is_contained_by_its_chunk_cover(stare, name):
     lat, lon = _swaths()[name]
     cc = build.build(lat, lon, CHUNK, scheme=stare, level=LEVEL, dilation_level=DILATION, arrays=("sst",))
     assert cc.meta.array_shape == SHAPE and cc.meta.cover == {"strategy": "hull", "level": LEVEL,
                                                                "dilation_level": DILATION}
+    _assert_pixel_cells_covered(stare, cc, lat, lon, DILATION, name)
+
+
+@pytest.mark.parametrize("level, dilation_level", [(12, 10), (13, 9)])
+@pytest.mark.parametrize("name", ["mid", "antimeridian"])
+def test_pixel_dilation_cell_is_covered_when_cover_is_finer_than_dilation(stare, name, level, dilation_level):
+    """With level > dilation_level the cover resolves the dilation cell, so delta must reach a whole cell
+    diameter from the pixel centre; at level <= dilation_level coarse cover cells hide a short delta."""
+    lat, lon = _swaths()[name]
+    cc = build.build(lat, lon, CHUNK, scheme=stare, level=level, dilation_level=dilation_level, arrays=("sst",))
+    _assert_pixel_cells_covered(stare, cc, lat, lon, dilation_level, name)
+
+
+def test_cover_reaches_095_delta_around_every_pixel_at_readme_settings(stare):
+    level, dilation_level = 10, 13
+    delta = 2 * stare.cell_radius(dilation_level)
+    lat, lon = _swaths()["mid"]
+    cc = build.build(lat, lon, CHUNK, scheme=stare, level=level, dilation_level=dilation_level, arrays=("sst",))
+    theta = np.arange(8) * (np.pi / 4)
     for k, (si, sj) in enumerate(_chunk_slices(SHAPE, CHUNK)):
-        la, lo = lat[si, sj], lon[si, sj]
-        ok = np.isfinite(la) & np.isfinite(lo)
-        if not ok.any():
-            assert cc.chunk(k).shape[0] == 0
-            continue
-        pixel_spans = stare.spans(stare.cells(la[ok], lo[ok], DILATION))
-        assert spans.contains(cc.chunk(k), pixel_spans).all(), f"{name} chunk {k} has an uncovered pixel"
+        p = hull.unit_vectors(lat[si, sj].ravel(), lon[si, sj].ravel())
+        east = p[:, [1, 0, 2]] * [-1.0, 1.0, 0.0]
+        east /= np.linalg.norm(east, axis=1, keepdims=True)
+        north = np.cross(p, east)
+        r = 0.95 * delta
+        ring = (np.cos(r) * p[:, None, :] + np.sin(r) * (np.cos(theta)[None, :, None] * east[:, None, :]
+                                                         + np.sin(theta)[None, :, None] * north[:, None, :]))
+        la, lo = hull.to_latlon(ring.reshape(-1, 3))
+        covered = spans.contains(cc.chunk(k), stare.spans(stare.cells(la, lo, level)))
+        assert covered.all(), f"chunk {k}: {np.count_nonzero(~covered)} uncovered points at 0.95 delta"
 
 
 def test_intersecting_has_zero_false_negatives_against_brute_force(stare):

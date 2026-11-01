@@ -26,6 +26,10 @@ def chunk_samples(lat: np.ndarray, lon: np.ndarray) -> np.ndarray | None:
 
 def build(lat: np.ndarray, lon: np.ndarray, chunk_shape: Sequence[int], *, scheme: Scheme, level: int,
           dilation_level: int, arrays: Sequence[str], geolocation: Sequence[str] = ("lat", "lon")) -> ChunkCovers:
+    """Cover each chunk by its sample hull dilated by δ = 2·cell_radius(dilation_level), at `level`.
+
+    δ is twice the cell circumradius bound because the pixel's cell may extend a full diameter from its centre.
+    """
     lat, lon = np.asarray(lat, dtype=np.float64), np.asarray(lon, dtype=np.float64)
     if lat.ndim != 2 or lat.shape != lon.shape:
         raise ConventionError(f"lat and lon must be 2-D arrays of equal shape, got {lat.shape} and {lon.shape}")
@@ -33,7 +37,7 @@ def build(lat: np.ndarray, lon: np.ndarray, chunk_shape: Sequence[int], *, schem
         raise ConventionError("scheme must implement the Scheme protocol")
     if len(geolocation) != 2:
         raise ConventionError("geolocation must name (lat, lon)")
-    delta = scheme.cell_radius(dilation_level)   # raises ValueError on a bad level
+    delta = 2.0 * scheme.cell_radius(dilation_level)   # raises ValueError on a bad level
     meta = ChunkCoverMeta(
         scheme=scheme.name, array_shape=lat.shape, chunk_shape=tuple(chunk_shape),
         geolocation={"lat": geolocation[0], "lon": geolocation[1]},
