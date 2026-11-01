@@ -12,7 +12,8 @@ CONVENTION_VERSION = "0.2"
 POSITION_ENCODINGS = {"stare": "sid_span_v1", "s2": "leaf_range_v1"}
 ZARR_CONVENTIONS_ENTRY = {
     "name": CONVENTION_NAME,
-    "description": "Per-chunk DGGS covers as companion arrays (offsets, ranges, extent)",
+    "description": "Per-chunk DGGS covers as companion arrays (offsets, ranges, extent, block_offsets, "
+                   "block_extent_offsets, block_extents)",
     "spec_url": "https://github.com/NiklasPhabian/virtual-swath-index#chunk-cover-convention",
 }
 
@@ -84,7 +85,8 @@ class ChunkCoverMeta:
         try:
             top = _mapping(attrs, "attributes", {"version", "dggs", "chunk_grid", "geolocation", "cover", "arrays"})
             if top["version"] != CONVENTION_VERSION:
-                raise ConventionError(f"unsupported version {top['version']!r}")
+                raise ConventionError(f"unsupported convention version {top['version']!r}; "
+                                      f"rebuild the covers with this release ({CONVENTION_VERSION})")
             # dggs reuses the zarr-conventions/dggs object, so extra keys are allowed.
             dggs = _mapping(top["dggs"], "dggs", {"name", "refinement_level", "position_encoding"}, exact=False)
             if dggs["refinement_level"] is not None:

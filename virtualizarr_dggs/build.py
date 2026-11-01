@@ -37,7 +37,10 @@ def build(lat: np.ndarray, lon: np.ndarray, chunk_shape: Sequence[int], *, schem
         raise ConventionError("scheme must implement the Scheme protocol")
     if len(geolocation) != 2:
         raise ConventionError("geolocation must name (lat, lon)")
-    delta = 2.0 * scheme.cell_radius(dilation_level)   # raises ValueError on a bad level
+    for what, lv in (("level", level), ("dilation_level", dilation_level)):
+        if not isinstance(lv, (int, np.integer)) or isinstance(lv, bool) or not 0 <= lv <= scheme.max_level:
+            raise ConventionError(f"{what} must be an integer in [0, {scheme.max_level}], got {lv!r}")
+    delta = 2.0 * scheme.cell_radius(dilation_level)
     meta = ChunkCoverMeta(
         scheme=scheme.name, array_shape=lat.shape, chunk_shape=tuple(chunk_shape),
         geolocation={"lat": geolocation[0], "lon": geolocation[1]},

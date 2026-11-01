@@ -41,6 +41,9 @@ covers = ChunkCovers.build(lat, lon, chunk_shape=(203, 271), scheme=stare, level
 covers.write(session.store, "dggs_chunk_covers/g0")
 ```
 
+`build` assumes the geolocation map is locally injective on each chunk (no
+fold-over): for bow-tie products, pass all pixels or pre-split chunks.
+
 ## Development
 
 ```bash

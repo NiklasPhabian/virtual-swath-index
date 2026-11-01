@@ -119,6 +119,13 @@ def test_build_refuses_shape_mismatch_and_bad_levels(stare):
         build.build(lat, lon, CHUNK, scheme=stare, level=LEVEL, dilation_level=99, arrays=("sst",))
 
 
+@pytest.mark.parametrize("level, dilation_level", [(99, 11), (-1, 11), (True, 11), (8.0, 11), (8, 28), (8, False)])
+def test_build_refuses_bad_levels_even_when_every_chunk_is_empty(stare, level, dilation_level):
+    lat = np.full(SHAPE, np.nan)
+    with pytest.raises(ConventionError, match="level"):
+        build.build(lat, lat, CHUNK, scheme=stare, level=level, dilation_level=dilation_level, arrays=("sst",))
+
+
 def test_build_propagates_hull_error_for_a_hemisphere_chunk(stare):
     lat = np.zeros((1, 3)); lon = np.array([[0.0, 120.0, -120.0]])
     with pytest.raises(hull.HullError):

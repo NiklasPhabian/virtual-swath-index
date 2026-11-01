@@ -12,11 +12,15 @@ tests missed them.
   `StareScheme` over `ruststare`; `schemes.get`/`scheme_name` resolve a
   `Scheme | str`.
 - `hull`: dilated spherical convex hull per chunk (`unit_vectors`,
-  `convex_hull_2d`, `dilate`, `dilated_hull_ring`, `to_latlon`), with a
-  hexagon fallback for near-degenerate (collinear/near-polar) chunks.
+  `convex_hull_2d`, `disc_polygon`, `dilated_hull_ring`, `to_latlon`).
+  Dilation places a regular 8-gon circumscribing the δ-disc about every
+  planar-hull vertex and re-hulls the union, so one point, a line and a
+  polygon take the same path; `HullError` only for hemisphere-sized chunks.
 - `build`: samples a chunk's lat/lon border, projects to the unit sphere,
-  takes the dilated hull, and calls `scheme.region_cover` — exposed as
-  `ChunkCovers.build`.
+  takes the hull dilated by `δ = 2·cell_radius(dilation_level)`, and calls
+  `scheme.region_cover` — exposed as `ChunkCovers.build`. `level` and
+  `dilation_level` are validated before any chunk work. Assumes the
+  geolocation map is locally injective on each chunk (no bow-tie fold-over).
 - `ChunkCovers.concat`: joins parts (e.g. per-granule covers) along axis 0
   into one store, keeping one block per part; refuses parts that differ in
   scheme, chunk grid, geolocation, cover or arrays, or that are ragged
@@ -36,6 +40,52 @@ tests missed them.
 - `ChunkCovers.write`/`ChunkCovers.open` accept a `zarr.Group` or anything
   `zarr.open_group` accepts (a store, including an icechunk session store),
   not only an already-open group.
+- The package exports `HullError` and `schemes` beyond increment 1's names;
+  the `build` and `hull` modules are not re-exported (`build` shadowed
+  `ChunkCovers.build` in the namespace). Import them as submodules.
+
+#### Fixed (defects found by the final whole-branch review)
+- **Edge-offset ("miter") dilation broke on real scan lines.** A float32-
+  rounded MODIS-like cross-track line (1354 px) gives an almost-collinear,
+  jittered hull whose corners are nearly straight: `dilate` raised
+  `HullError: dilation too large` / `ring has a straight corner`, and thin
+  slivers got 32–72° longitude spikes from near-parallel offset edges; rows
+  along a parallel came out with samples ~1.2e-7 rad short of δ inside.
+  *Found by:* the final review, running `build` on realistic single-scan
+  chunks. *Missed because:* task tests used fat, well-conditioned swaths and
+  a hexagon fallback only for exact degeneracy. *Fix:* replaced by vertex
+  8-gons circumscribing the δ-disc (radius `δ/cos(π/8)`), hull of the
+  union; `dilate`/`hexagon` removed. New semantic tests: float32 scan lines,
+  rows along parallels at 0.5–5°, one and two points; each asserts ≥ δ
+  containment and extent ≤ samples' extent + 4δ.
+- **`convex_hull_2d` collapsed to the wrong two points.** Its two-vertex
+  fallback returned the lexicographically first/last points, not the
+  line's extremes — wrong for a near-vertical line, where x-jitter decides
+  the sort. Harmless while degenerate hulls became a centroid hexagon;
+  load-bearing once dilation uses hull vertices. *Found by:* the existing
+  collinear containment case failing under the new dilation. *Fix:*
+  extremes along the line's direction.
+- **δ was a circumradius bound, the property needs a diameter.** `build`
+  used `δ = cell_radius(dilation_level)`, but a pixel's cell can reach a
+  full cell diameter from the pixel centre. The reviewer measured uncovered
+  `dilation_level` cells whenever `level > dilation_level` (e.g. (12, 10):
+  14 on `mid`; (13, 9): 258). The STARE rationale ("each level halves the
+  edge; circumradius below longest edge") was also wrong: the longest edge
+  at level `L` is ≈ 1.56 × `(π/2)/2^L`, the circumradius ≈ 0.90×. *Found
+  by:* the final review. *Missed because:* every task test used
+  `(level, dilation_level) = (8, 11)`, where coarse level-8 cover cells
+  dwarf the dilation and the property holds even with no dilation at all.
+  *Fix:* `δ = 2·cell_radius`; tests at (12, 10) and (13, 9) and a 0.95·δ
+  ring test at the README settings.
+- **`convex_hull_2d`'s collapse post-pass compared an area.** It dropped a
+  vertex when `cross(prev, v, next) <= rel_eps·scale²`; at the short end
+  edges of a thin sliver the cross product is tiny even though the vertex
+  is a genuine extreme, so the ends were eaten. *Found by:* the final
+  review; it is also what drove the miter dilation's straight corners.
+  *Missed because:* the property test's own inside-tolerance was the same
+  area-like quantity, and no test used a thin jittered sliver. *Fix:* drop
+  only when the height `cross/|next − prev| <= rel_eps·scale`; the
+  property test's tolerance is now a distance too.
 
 #### Fixed (defects found while implementing this increment)
 - **`convex_hull_2d`'s monotone chain popped on `cross <= eps`**, which drops
@@ -45,7 +95,10 @@ tests missed them.
   earlier example-based tests never generated a point whose
   near-zero cross product put it on the wrong side of the `eps` threshold.
   *Fix:* the chain pops on exact `cross <= 0`, then an eps collapse post-pass
-  removes vertices with turn `cross <= eps` until the ring is stable.
+  removes near-collinear vertices until the ring is stable (now a height
+  test; see the final-review entry above).
+- *(The next two entries concern the miter `dilate` and hexagon fallback,
+  since replaced; kept as history.)*
 - **The planned `dilate` test had its normal sign inverted** and asserted an
   exact plane shift that is geometrically false: dilating a 2° square by
   δ=0.1° bulges the new edge's great circle outward from the offset small
@@ -59,10 +112,14 @@ tests missed them.
   hexagon only gets apothem clearance, which is smaller — the planned
   formula failed its own containment test. *Found by:* the semantic
   containment test. *Fix:* radius `(r_max + δ) / cos(π/6)`.
-- **Dilation is load-bearing, not cosmetic**: with `δ = 0` the degenerate
-  chunk (hexagon fallback) path raises instead of silently returning an
-  undilated hull. *Found by:* mutation testing (forcing `δ = 0`
-  and confirming the fallback test fails without the raise).
+- **Dilation is load-bearing — but only tests with `level > dilation_level`
+  show it.** Mutation (ring = undilated hull, i.e. δ = 0 guarded): the
+  original (8, 11) containment cases on `mid`, `antimeridian`, `pole` and
+  `ragged` still pass (only `sparse` fails, by `HullError` on a one-point
+  hull); the (12, 10) and (13, 9) cases fail by containment with 334–600
+  uncovered pixel cells per chunk, and the README-settings 0.95·δ ring test
+  with 35 uncovered points. With δ = `cell_radius` (no doubling) three of
+  the four new cases and the 0.95·δ test fail (4–40 uncovered).
 
 ### Added (increment 1, carried forward)
 - `spans`: `validate`, `coalesce`, `intersects`, `contains`, `contains_distinct`
