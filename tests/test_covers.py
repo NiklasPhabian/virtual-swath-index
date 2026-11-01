@@ -40,10 +40,10 @@ def test_from_chunk_spans_refuses_wrong_count():
 
 def test_intersecting_returns_mask_shaped_like_chunk_grid():
     cc = ChunkCovers.from_chunk_spans(_meta(), _per_chunk())
-    mask = cc.intersecting(np.array([[180, 190]], dtype=np.uint64))
+    mask = cc.intersecting(np.array([[180, 190]], dtype=np.uint64), "stare")
     assert mask.shape == (2, 2) and mask.dtype == bool
     assert mask.tolist() == [[False, True], [False, True]]
-    assert not cc.intersecting(np.array([[500, 600]], dtype=np.uint64)).any()
+    assert not cc.intersecting(np.array([[500, 600]], dtype=np.uint64), "stare").any()
 
 
 def _repo(tmp_path):
@@ -235,10 +235,10 @@ def test_intersecting_skips_chunk_scan_when_region_outside_extent(monkeypatch):
     calls = []
     real = spans.intersects_canonical
     monkeypatch.setattr(spans, "intersects_canonical", lambda a, b: calls.append(1) or real(a, b))
-    assert not cc.intersecting(np.array([[500, 600]], dtype=np.uint64)).any()
+    assert not cc.intersecting(np.array([[500, 600]], dtype=np.uint64), "stare").any()
     assert len(calls) == 1
     calls.clear()
-    cc.intersecting(np.array([[180, 190]], dtype=np.uint64))
+    cc.intersecting(np.array([[180, 190]], dtype=np.uint64), "stare")
     assert len(calls) > 1
 
 
@@ -247,14 +247,14 @@ def test_all_empty_covers_write_and_reopen(tmp_path):
     got = ChunkCovers.open(ro, "x")
     assert got.offsets.tolist() == [0, 0, 0, 0, 0]
     assert got.ranges.shape == (0, 2) and got.extent.shape == (0, 2)
-    assert not got.intersecting(np.array([[0, 2**63]], dtype=np.uint64)).any()
+    assert not got.intersecting(np.array([[0, 2**63]], dtype=np.uint64), "stare").any()
 
 
 def test_some_empty_covers_write_and_reopen(tmp_path):
     per = [spans.EMPTY, np.array([[5, 9]], dtype=np.uint64), spans.EMPTY, spans.EMPTY]
     got = ChunkCovers.open(_opened(tmp_path, lambda r: None, per), "x")
     assert got.offsets.tolist() == [0, 0, 1, 1, 1]
-    assert got.intersecting(np.array([[6, 7]], dtype=np.uint64)).tolist() == [[False, True], [False, False]]
+    assert got.intersecting(np.array([[6, 7]], dtype=np.uint64), "stare").tolist() == [[False, True], [False, False]]
 
 
 def test_from_chunk_spans_refuses_too_many_covers():
@@ -267,10 +267,10 @@ def test_intersecting_validates_region_once_not_per_chunk(monkeypatch):
     calls = []
     real = spans.validate
     monkeypatch.setattr(spans, "validate", lambda a: calls.append(1) or real(a))
-    assert cc.intersecting(np.array([[180, 190]], dtype=np.uint64)).tolist() == [[False, True], [False, True]]
+    assert cc.intersecting(np.array([[180, 190]], dtype=np.uint64), "stare").tolist() == [[False, True], [False, True]]
     assert len(calls) == 1
     with pytest.raises(spans.SpansError):
-        cc.intersecting(np.array([[5, 1]], dtype=np.uint64))
+        cc.intersecting(np.array([[5, 1]], dtype=np.uint64), "stare")
 
 
 def _csr(offsets, ranges, extent):
@@ -368,3 +368,35 @@ def test_open_refuses_name_that_is_a_group(tmp_path):
         r.create_group("y").attrs["dggs_chunk_cover"] = "dggs_chunk_covers/g0"
         _list_array(r, "y")                                          # listed, so only the type check can refuse
     _refuses(_opened(tmp_path, mutate), "y")
+
+
+def test_intersecting_refuses_region_from_another_scheme():
+    cc = ChunkCovers.from_chunk_spans(_meta(), _per_chunk())
+    region = np.array([[180, 190]], dtype=np.uint64)
+    with pytest.raises(ConventionError):
+        cc.intersecting(region, "s2")
+
+    class S2:
+        name = "s2"
+
+    with pytest.raises(ConventionError):
+        cc.intersecting(region, S2())
+    with pytest.raises(TypeError):
+        cc.intersecting(region, None)
+
+
+def test_open_and_write_accept_a_store_instead_of_a_group(tmp_path):
+    repo = _repo(tmp_path)
+    session = repo.writable_session("main")
+    _root_with_array(session)
+    cc = ChunkCovers.from_chunk_spans(_meta(), _per_chunk())
+    cc.write(session.store, "dggs_chunk_covers/g0")
+    session.commit("covers")
+    got = ChunkCovers.open(repo.readonly_session("main").store, "x")
+    assert np.array_equal(got.ranges, cc.ranges)
+
+
+def test_write_to_store_never_creates_a_root(tmp_path):
+    session = _repo(tmp_path).writable_session("main")
+    with pytest.raises(ConventionError):
+        ChunkCovers.from_chunk_spans(_meta(), _per_chunk()).write(session.store, "dggs_chunk_covers/g0")

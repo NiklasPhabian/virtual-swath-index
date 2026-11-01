@@ -7,8 +7,18 @@ from dataclasses import dataclass
 import numpy as np
 import zarr
 
-from . import spans
+from . import schemes, spans
 from .convention import CONVENTION_NAME, ZARR_CONVENTIONS_ENTRY, ChunkCoverMeta, ConventionError
+
+
+def _group(root: object, mode: str) -> zarr.Group:
+    """A zarr.Group as-is; anything else goes through zarr.open_group (never creating a root)."""
+    if isinstance(root, zarr.Group):
+        return root
+    try:
+        return zarr.open_group(root, mode=mode)
+    except (FileNotFoundError, KeyError, ValueError) as e:
+        raise ConventionError(f"cannot open zarr group: {e}") from e
 
 
 @dataclass(frozen=True, eq=False)
@@ -61,7 +71,11 @@ class ChunkCovers:
     def chunk(self, k: int) -> np.ndarray:
         return self.ranges[self.offsets[k]:self.offsets[k + 1]]
 
-    def intersecting(self, region: np.ndarray) -> np.ndarray:
+    def intersecting(self, region: np.ndarray, scheme: "schemes.Scheme | str") -> np.ndarray:
+        """Chunk mask for a region in the store's scheme; refuses a region tagged with another scheme."""
+        name = schemes.scheme_name(scheme)
+        if name != self.meta.scheme:
+            raise ConventionError(f"region is in scheme {name!r} but covers are in {self.meta.scheme!r}")
         region = spans.validate(region)
         grid = self.meta.chunks_per_axis()
         mask = np.zeros(self.meta.n_chunks(), dtype=bool)
@@ -72,8 +86,9 @@ class ChunkCovers:
             mask[k] = spans.intersects_canonical(self.chunk(k), region)
         return mask.reshape(grid)
 
-    def write(self, root: zarr.Group, group_path: str) -> None:
+    def write(self, root: "zarr.Group | object", group_path: str) -> None:
         """Refuses before writing anything unless every listed array exists with the cover grid."""
+        root = _group(root, "r+")
         expected = (self.meta.array_shape, self.meta.chunk_shape)
         for name in self.meta.arrays:
             if name not in root:
@@ -101,7 +116,8 @@ class ChunkCovers:
             root[name].attrs[CONVENTION_NAME] = group_path
 
     @classmethod
-    def open(cls, root: zarr.Group, array_name: str) -> "ChunkCovers":
+    def open(cls, root: "zarr.Group | object", array_name: str) -> "ChunkCovers":
+        root = _group(root, "r")
         try:
             arr = root[array_name]
         except KeyError as e:
