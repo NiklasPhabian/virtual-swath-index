@@ -19,7 +19,7 @@ def _grid(lat0, lon0, dlat, dlon):
 def _swaths():
     mid = _grid(30.0, -120.0, 0.01, 0.01)
     antimeridian = _grid(-10.0, 179.5, 0.01, 0.01)
-    pole = _grid(89.0, -170.0, 0.01, 2.0)
+    pole = _grid(89.0, -170.0, 0.01, 4.0)
     ragged_lat, ragged_lon = _grid(30.0, -120.0, 0.01, 0.01)
     ragged_lat[0, ::3] = np.nan
     ragged_lon[::7, -1] = np.nan
@@ -89,6 +89,35 @@ def test_build_propagates_hull_error_for_a_hemisphere_chunk(stare):
     lat = np.zeros((1, 3)); lon = np.array([[0.0, 120.0, -120.0]])
     with pytest.raises(hull.HullError):
         build.build(lat, lon, (1, 3), scheme=stare, level=LEVEL, dilation_level=DILATION, arrays=("sst",))
+
+
+def test_build_handles_a_ragged_chunk_grid(stare):
+    """array_shape is not a multiple of chunk_shape: the grid is ceil-division and the last row/column
+    chunks must cover their (smaller) remainder, not drop it."""
+    shape, chunk = (25, 35), (20, 30)
+    i, j = np.meshgrid(np.arange(shape[0], dtype=float), np.arange(shape[1], dtype=float), indexing="ij")
+    lat = 30.0 + 0.01 * i + 0.002 * np.sin(j / 10)
+    lon = -120.0 + 0.01 * j + 0.003 * np.cos(i / 7)
+    cc = build.build(lat, lon, chunk, scheme=stare, level=LEVEL, dilation_level=DILATION, arrays=("sst",))
+    assert cc.meta.array_shape == shape
+    assert cc.meta.chunks_per_axis() == (2, 2)
+
+    def _ragged_slices():
+        for i0 in range(0, shape[0], chunk[0]):
+            for j0 in range(0, shape[1], chunk[1]):
+                yield slice(i0, min(i0 + chunk[0], shape[0])), slice(j0, min(j0 + chunk[1], shape[1]))
+
+    for k, (si, sj) in enumerate(_ragged_slices()):
+        la, lo = lat[si, sj], lon[si, sj]
+        pixel_spans = stare.spans(stare.cells(la.ravel(), lo.ravel(), DILATION))
+        assert spans.contains(cc.chunk(k), pixel_spans).all(), f"ragged chunk {k} has an uncovered pixel"
+    # Last row/column chunks cover the ragged remainder (5 rows, 5 cols), not just a full 20x30 block.
+    last_row_si, last_row_sj = slice(20, 25), slice(0, 30)
+    last_col_si, last_col_sj = slice(0, 20), slice(30, 35)
+    for si, sj, k in [(last_row_si, last_row_sj, 2), (last_col_si, last_col_sj, 1)]:
+        la, lo = lat[si, sj], lon[si, sj]
+        pixel_spans = stare.spans(stare.cells(la.ravel(), lo.ravel(), DILATION))
+        assert spans.contains(cc.chunk(k), pixel_spans).all()
 
 
 def test_classmethod_delegates(stare):
