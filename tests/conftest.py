@@ -10,6 +10,14 @@ def oracle():
     return pytest.importorskip("ruststare")
 
 
+@pytest.fixture(scope="session")
+def stare():
+    pytest.importorskip("ruststare")
+    from virtualizarr_dggs.schemes.stare import StareScheme
+
+    return StareScheme()
+
+
 def _pair(lo, width):
     return (lo, min(lo + width, U64))
 
