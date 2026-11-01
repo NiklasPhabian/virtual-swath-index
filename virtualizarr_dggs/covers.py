@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -89,6 +90,43 @@ class ChunkCovers:
         ranges = np.concatenate(canonical, axis=0)
         ranges = np.ascontiguousarray(ranges, dtype=np.uint64).reshape(-1, 2)
         return cls(meta, offsets, ranges, spans.coalesce(ranges))
+
+    @classmethod
+    def concat(cls, parts: Sequence["ChunkCovers"]) -> "ChunkCovers":
+        """Covers of arrays concatenated along axis 0; each part keeps its blocks."""
+        parts = list(parts)
+        if not parts:
+            raise ConventionError("concat needs at least one part")
+        m0 = parts[0].meta
+
+        def key(m: ChunkCoverMeta):
+            return (m.scheme, m.chunk_shape, m.array_shape[1:], m.geolocation, m.cover, m.arrays)
+
+        if any(key(p.meta) != key(m0) for p in parts):
+            raise ConventionError("parts differ in scheme, chunk grid, geolocation, cover or arrays")
+        if any(p.meta.array_shape[0] % p.meta.chunk_shape[0] for p in parts[:-1]):
+            raise ConventionError("only the last part may have a ragged leading chunk")
+        meta = ChunkCoverMeta(
+            scheme=m0.scheme,
+            array_shape=(sum(p.meta.array_shape[0] for p in parts), *m0.array_shape[1:]),
+            chunk_shape=m0.chunk_shape, geolocation=m0.geolocation, cover=m0.cover, arrays=m0.arrays,
+        )
+        offsets, bo, beo = [np.zeros(1, np.int64)], [np.zeros(1, np.int64)], [np.zeros(1, np.int64)]
+        ranges, bex = [], []
+        n_chunks = n_ranges = n_bex = 0
+        for p in parts:
+            offsets.append(p.offsets[1:] + n_ranges)
+            bo.append(p.block_offsets[1:] + n_chunks)
+            beo.append(p.block_extent_offsets[1:] + n_bex)
+            ranges.append(p.ranges)
+            bex.append(p.block_extents)
+            n_chunks += p.meta.n_chunks()
+            n_ranges += p.ranges.shape[0]
+            n_bex += p.block_extents.shape[0]
+        ranges = np.ascontiguousarray(np.concatenate(ranges, axis=0), dtype=np.uint64).reshape(-1, 2)
+        bex = np.ascontiguousarray(np.concatenate(bex, axis=0), dtype=np.uint64).reshape(-1, 2)
+        return cls(meta, np.concatenate(offsets).astype(np.int64), ranges, spans.coalesce(bex),
+                   np.concatenate(bo).astype(np.int64), np.concatenate(beo).astype(np.int64), bex)
 
     def chunk(self, k: int) -> np.ndarray:
         return self.ranges[self.offsets[k]:self.offsets[k + 1]]

@@ -490,3 +490,49 @@ def test_open_refuses_block_extents_not_matching_chunks(tmp_path):
     session.commit("m")
     ro = zarr.open_group(repo.readonly_session("main").store, mode="r")
     _refuses(ro)
+
+
+def _meta_rows(rows, arrays=("x",)):
+    return ChunkCoverMeta(scheme="stare", array_shape=(rows, 6), chunk_shape=(2, 3),
+                          geolocation={"lat": "lat", "lon": "lon"},
+                          cover={"strategy": "hull", "level": 10, "dilation_level": 13}, arrays=arrays)
+
+
+def test_concat_equals_from_chunk_spans_over_joined_list_with_one_block_per_part():
+    a = ChunkCovers.from_chunk_spans(_meta_rows(4), _per_chunk())
+    b_chunks = [np.array([[1000, 1010]], dtype=np.uint64), spans.EMPTY]
+    b = ChunkCovers.from_chunk_spans(_meta_rows(1), b_chunks)          # 1 row -> 1 chunk row, ragged
+    cc = ChunkCovers.concat([a, b])
+    joined = ChunkCovers.from_chunk_spans(_meta_rows(5), _per_chunk() + b_chunks)
+    assert cc.meta == joined.meta
+    assert np.array_equal(cc.offsets, joined.offsets) and np.array_equal(cc.ranges, joined.ranges)
+    assert np.array_equal(cc.extent, joined.extent)
+    assert cc.block_offsets.tolist() == [0, 4, 6]
+    assert np.array_equal(cc.block_extent(0), a.extent) and np.array_equal(cc.block_extent(1), b.extent)
+
+
+def test_concat_of_concat_keeps_all_blocks():
+    a = ChunkCovers.from_chunk_spans(_meta_rows(4), _per_chunk())
+    cc = ChunkCovers.concat([ChunkCovers.concat([a, a]), a])
+    assert cc.n_blocks() == 3 and cc.block_offsets.tolist() == [0, 4, 8, 12]
+
+
+def test_concat_mask_equals_stacked_part_masks():
+    a = ChunkCovers.from_chunk_spans(_meta_rows(4), _per_chunk())
+    b = ChunkCovers.from_chunk_spans(_meta_rows(4), _per_chunk()[::-1])
+    region = np.array([[180, 190]], dtype=np.uint64)
+    cc = ChunkCovers.concat([a, b])
+    expected = np.concatenate([a.intersecting(region, "stare"), b.intersecting(region, "stare")])
+    assert np.array_equal(cc.intersecting(region, "stare"), expected)
+
+
+@pytest.mark.parametrize("parts", [
+    [],
+    [ChunkCovers.from_chunk_spans(_meta_rows(3), _per_chunk()),            # ragged part not last
+     ChunkCovers.from_chunk_spans(_meta_rows(4), _per_chunk())],
+    [ChunkCovers.from_chunk_spans(_meta_rows(4), _per_chunk()),
+     ChunkCovers.from_chunk_spans(_meta_rows(4, arrays=("y",)), _per_chunk())],   # different arrays
+])
+def test_concat_refuses_incompatible_parts(parts):
+    with pytest.raises(ConventionError):
+        ChunkCovers.concat(parts)
