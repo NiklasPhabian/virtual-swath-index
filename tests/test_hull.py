@@ -13,10 +13,11 @@ def _turns(poly):
 
 
 def _inside_ccw(poly, pts, tol=1e-12):
+    """Every point is at most `tol` (a distance) outside every edge line."""
     a, b = poly, np.roll(poly, -1, axis=0)
     cross = (b[None, :, 0] - a[None, :, 0]) * (pts[:, None, 1] - a[None, :, 1]) - \
             (b[None, :, 1] - a[None, :, 1]) * (pts[:, None, 0] - a[None, :, 0])
-    return np.all(cross >= -tol, axis=1)
+    return np.all(cross >= -tol * np.linalg.norm(b - a, axis=1)[None, :], axis=1)
 
 
 def test_unit_vectors_round_trip_to_latlon():
@@ -62,13 +63,24 @@ def test_convex_hull_2d_is_ccw_convex_and_contains_every_input(points):
     assert 1 <= h.shape[0] <= xy.shape[0]
     if h.shape[0] >= 3:
         assert _turns(h).min() > 0
-        assert _inside_ccw(h, xy, tol=1e-9 * scale * scale).all()
+        assert _inside_ccw(h, xy, tol=1e-9 * scale).all()
 
 
 def test_convex_hull_2d_collapses_collinear_and_duplicate_points():
     xy = np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [1.0, 1.0], [1.0, 1.0 + 1e-15]])
     assert hull.convex_hull_2d(xy).shape[0] == 2
     assert hull.convex_hull_2d(np.array([[3.0, 3.0]] * 5)).shape[0] == 1
+
+
+def test_convex_hull_2d_keeps_the_ends_of_a_jittered_sliver():
+    """A float32-rounded straight line is a sliver ~1e-8 wide: its short end edges have tiny turn cross
+    products, so an area-like collapse threshold ate the ends while the height of each was far above eps."""
+    x = np.linspace(-0.2, 0.2, 1354)
+    xy = np.stack((x, 0.1 * x), axis=1).astype(np.float32).astype(np.float64)
+    h = hull.convex_hull_2d(xy)
+    assert h[:, 0].min() == xy[:, 0].min() and h[:, 0].max() == xy[:, 0].max()
+    # Successive collapses of the ~1e-9-wide jitter may each shave rel_eps * scale, so allow a few of them.
+    assert h.shape[0] == 2 or _inside_ccw(h, xy, tol=1e-8 * 0.4).all()
 
 
 def test_convex_hull_2d_drops_interior_points_of_a_square():

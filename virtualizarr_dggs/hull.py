@@ -57,12 +57,13 @@ def unproject(c: np.ndarray, e1: np.ndarray, e2: np.ndarray, xy: np.ndarray) -> 
 
 
 def convex_hull_2d(xy: np.ndarray, rel_eps: float = 1e-9) -> np.ndarray:
-    """Andrew's monotone chain; CCW; near-collinear vertices (within rel_eps of extent) collapsed by post-pass."""
+    """Andrew's monotone chain on exact turns, CCW; a post-pass then drops vertices whose height above the
+    chord of their neighbours is at most `rel_eps` times the point-set extent."""
     pts = np.unique(np.asarray(xy, dtype=np.float64).reshape(-1, 2), axis=0)
     if pts.shape[0] == 1:
         return pts
     scale = max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1])), 1e-300)
-    eps = rel_eps * scale * scale
+    eps = rel_eps * scale
 
     def cross(o, a, b):
         return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
@@ -86,7 +87,8 @@ def convex_hull_2d(xy: np.ndarray, rel_eps: float = 1e-9) -> np.ndarray:
             while i < ring.shape[0]:
                 prev_i = (i - 1) % ring.shape[0]
                 next_i = (i + 1) % ring.shape[0]
-                if cross(ring[prev_i], ring[i], ring[next_i]) <= eps:
+                chord = float(np.linalg.norm(ring[next_i] - ring[prev_i]))
+                if cross(ring[prev_i], ring[i], ring[next_i]) <= eps * chord:
                     ring = np.delete(ring, i, axis=0)
                     changed = True
                     if ring.shape[0] < 3:
