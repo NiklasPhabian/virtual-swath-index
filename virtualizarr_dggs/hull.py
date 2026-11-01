@@ -97,39 +97,24 @@ def convex_hull_2d(xy: np.ndarray, rel_eps: float = 1e-9) -> np.ndarray:
                     i += 1
     
     if ring.shape[0] <= 2:
-        return np.array([pts[0], pts[-1]]) if np.linalg.norm(pts[-1] - pts[0]) > rel_eps * scale else pts[:1]
+        # Lexicographic order is not order along the line (a vertical line sorts by x jitter): take the
+        # extremes along the line's direction instead.
+        far = pts[np.argmax(np.linalg.norm(pts - pts[0], axis=1))]
+        t = (pts - far) @ (far - pts[0])
+        a, b = pts[np.argmin(t)], pts[np.argmax(t)]
+        return np.array([a, b]) if np.linalg.norm(b - a) > rel_eps * scale else pts[:1]
     return ring
 
 
-def dilate(ring: np.ndarray, delta: float) -> np.ndarray:
-    """Offset each edge's great circle outward by `delta`; new vertex i is where offset edges i-1 and i meet."""
-    ring = np.asarray(ring, dtype=np.float64).reshape(-1, 3)
-    if ring.shape[0] < 3:
-        raise HullError("dilate needs a ring of at least three vertices")
-    n = _normalise(np.cross(ring, np.roll(ring, -1, axis=0)))  # inward normals (CCW ring)
-    s = math.sin(delta)
-    a, b = np.roll(n, 1, axis=0), n                               # edges i-1 and i at vertex i
-    g = np.einsum("ij,ij->i", a, b)
-    if np.any(1.0 + g < 1e-12):
-        raise HullError("ring has a straight corner")
-    alpha = -s / (1.0 + g)
-    disc = 1.0 - 2.0 * s * s / (1.0 + g)
-    if np.any(disc < 0.0):
-        raise HullError("dilation too large for a corner angle of this ring")
-    axb = np.cross(a, b)
-    gamma = np.sqrt(disc) / np.linalg.norm(axb, axis=1)
-    sign = np.sign(np.einsum("ij,ij->i", axb, ring))
-    out = alpha[:, None] * (a + b) + (sign * gamma)[:, None] * axb
-    return _normalise(out)
-
-
-def hexagon(c: np.ndarray, e1: np.ndarray, e2: np.ndarray, radius: float) -> np.ndarray:
-    """Regular CCW hexagon of angular radius `radius` about `c` (radius < pi/2)."""
+def disc_polygon(v: np.ndarray, radius: float, k: int = 8) -> np.ndarray:
+    """Regular CCW k-gon about unit vector `v` with angular circumradius `radius` (0 < radius < pi/2)."""
     if not 0.0 < radius < math.pi / 2:
-        raise HullError(f"hexagon radius {radius} out of (0, pi/2)")
-    theta = np.arange(6) * (math.pi / 3)
+        raise HullError(f"disc polygon radius {radius} out of (0, pi/2)")
+    v = np.asarray(v, dtype=np.float64)
+    e1, e2 = _tangent_basis(v)
+    theta = np.arange(k) * (2 * math.pi / k)
     rim = np.cos(theta)[:, None] * e1[None, :] + np.sin(theta)[:, None] * e2[None, :]
-    return math.cos(radius) * c[None, :] + math.sin(radius) * rim
+    return math.cos(radius) * v[None, :] + math.sin(radius) * rim
 
 
 def _dedupe_ring(ring: np.ndarray, min_sep: float = 1e-9) -> np.ndarray:
@@ -142,21 +127,16 @@ def _dedupe_ring(ring: np.ndarray, min_sep: float = 1e-9) -> np.ndarray:
     return ring[keep]
 
 
-def dilated_hull_ring(xyz: np.ndarray, delta: float) -> np.ndarray:
-    """Convex CCW ring of unit vectors containing every sample at least `delta` radians inside."""
+def dilated_hull_ring(xyz: np.ndarray, delta: float, k: int = 8) -> np.ndarray:
+    """Convex CCW ring of unit vectors containing every sample at least `delta` radians inside.
+
+    The ring is the hull of a k-gon circumscribing the delta-disc about each planar-hull vertex, so it
+    contains the hull dilated by delta for any input (one point, a line, or a polygon).
+    """
     xyz = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
     c, e1, e2, xy = project(xyz)
-    h2 = convex_hull_2d(xy)
-    if h2.shape[0] >= 3:
-        grown = dilate(unproject(c, e1, e2, h2), delta)
-    else:
-        r_max = float(np.max(np.arccos(np.clip(xyz @ c, -1.0, 1.0))))
-        # For a regular hexagon, edge distance from center = radius * cos(pi/6)
-        # To ensure samples at r_max are delta inside: radius * cos(pi/6) - r_max >= delta
-        # So: radius >= (r_max + delta) / cos(pi/6)
-        hexagon_radius = (r_max + delta) / math.cos(math.pi / 6)
-        grown = hexagon(c, e1, e2, hexagon_radius)
-    # Re-hull so numerical slack cannot leave a concave or clockwise ring.
+    radius = delta / math.cos(math.pi / k)
+    grown = np.concatenate([disc_polygon(v, radius, k) for v in unproject(c, e1, e2, convex_hull_2d(xy))])
     c2, f1, f2, xy2 = project(grown)
     ring = _dedupe_ring(unproject(c2, f1, f2, convex_hull_2d(xy2)))
     if ring.shape[0] < 3:

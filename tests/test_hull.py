@@ -105,38 +105,24 @@ def _square_ring(side_deg):
     return hull.unit_vectors(np.array([-h, -h, h, h]), np.array([-h, h, h, -h]))
 
 
-def test_dilate_keeps_every_original_vertex_at_least_delta_inside():
-    ring = _square_ring(2.0)
-    delta = np.radians(0.1)
-    out = hull.dilate(ring, delta)
-    assert out.shape == ring.shape and np.allclose(np.linalg.norm(out, axis=1), 1.0)
-    # Signed angular distance of each original vertex (row) from each dilated edge (col).
-    dist = np.arcsin(ring @ _inward_normals(out).T)
-    # Every original vertex is at least delta inside every dilated edge...
-    assert dist.min() >= delta - 1e-12
-    # ...and exactly delta (up to the great-circle bulge of the offset small circle) from its two adjacent edges.
-    k = ring.shape[0]
-    adjacent = np.array([dist[i, i] for i in range(k)] + [dist[(i + 1) % k, i] for i in range(k)])
-    assert np.all(adjacent >= delta) and np.all(adjacent <= delta + 1e-6)
+def test_disc_polygon_is_ccw_at_the_requested_angular_radius():
+    v = hull.unit_vectors(np.array([40.0]), np.array([-100.0]))[0]
+    poly = hull.disc_polygon(v, 0.05)
+    assert poly.shape == (8, 3) and np.allclose(np.linalg.norm(poly, axis=1), 1.0)
+    assert np.allclose(np.arccos(poly @ v), 0.05)
+    assert np.all(np.cross(poly, np.roll(poly, -1, axis=0)) @ v > 0)
 
 
-def test_dilate_refuses_delta_too_large_for_the_corner_angle():
-    with pytest.raises(hull.HullError):
-        hull.dilate(_square_ring(0.01), np.radians(60.0))
-
-
-def test_hexagon_is_ccw_at_the_requested_angular_radius():
-    c, e1, e2, _ = hull.project(hull.unit_vectors(np.array([40.0]), np.array([-100.0])))
-    hx = hull.hexagon(c, e1, e2, 0.05)
-    assert hx.shape == (6, 3)
-    assert np.allclose(np.arccos(hx @ c), 0.05)
-    assert np.all(np.einsum("ij,j->i", np.cross(hx, np.roll(hx, -1, axis=0)), c) > 0)
+@pytest.mark.parametrize("radius", [0.0, -0.1, np.pi / 2])
+def test_disc_polygon_rejects_radius_outside_open_quarter_turn(radius):
+    with pytest.raises(hull.HullError, match="radius"):
+        hull.disc_polygon(np.array([0.0, 0.0, 1.0]), radius)
 
 
 @pytest.mark.parametrize("lat, lon", [
     (np.array([[10.0, 10.0, 10.1], [10.2, 10.2, 10.3]]), np.array([[20.0, 20.1, 20.2], [20.0, 20.1, 20.2]])),
-    (np.array([[10.0, 10.0]]), np.array([[20.0, 20.0]])),            # one distinct point -> hexagon
-    (np.array([[10.0, 10.5, 11.0]]), np.array([[20.0, 20.0, 20.0]])),  # collinear -> hexagon
+    (np.array([[10.0, 10.0]]), np.array([[20.0, 20.0]])),            # one distinct point
+    (np.array([[10.0, 10.5, 11.0]]), np.array([[20.0, 20.0, 20.0]])),  # collinear
     (np.array([[89.5, 89.5, 89.5]]), np.array([[0.0, 120.0, -120.0]])),  # around the pole
     (np.array([[0.0, 0.0, 0.5]]), np.array([[179.9, -179.9, 180.0]])),   # across the antimeridian
 ])
@@ -153,38 +139,48 @@ def test_dilated_hull_ring_contains_every_sample_at_least_delta_inside(lat, lon)
     assert steps.min() >= 1e-9
 
 
-@pytest.mark.parametrize("n_verts, expected_msg", [
-    (2, "dilate needs a ring of at least three vertices"),
-    (1, "dilate needs a ring of at least three vertices"),
-])
-def test_dilate_rejects_degenerate_rings(n_verts, expected_msg):
-    """dilate with <3 vertices raises HullError."""
-    if n_verts == 1:
-        ring = hull.unit_vectors(np.array([10.0]), np.array([20.0]))
-    else:
-        ring = hull.unit_vectors(np.array([10.0, 11.0]), np.array([20.0, 21.0]))
-    with pytest.raises(hull.HullError, match=expected_msg):
-        hull.dilate(ring, np.radians(0.1))
+SCAN_DELTA = 2 * (np.pi / 2) / 2**13
 
 
-def test_dilate_rejects_dilation_too_large_for_corner():
-    """dilate with insufficient corner angle for large delta raises HullError."""
-    # A 3-vertex ring with a small corner angle (acute triangle)
-    ring = hull.unit_vectors(
-        np.array([0.0, 1.0, 0.5]),
-        np.array([0.0, 0.0, 0.3])
-    )
-    # Large delta that exceeds the corner capacity
-    with pytest.raises(hull.HullError, match="dilation too large"):
-        hull.dilate(ring, np.radians(60.0))
+def _f32(a):
+    return np.float32(a).astype(np.float64)
 
 
-@pytest.mark.parametrize("radius, expected_msg", [
-    (0.0, "hexagon radius"),
-    (np.pi / 2, "hexagon radius"),
-])
-def test_hexagon_rejects_invalid_radius(radius, expected_msg):
-    """hexagon with radius ≤0 or ≥π/2 raises HullError."""
-    c, e1, e2, _ = hull.project(hull.unit_vectors(np.array([40.0]), np.array([-100.0])))
-    with pytest.raises(hull.HullError, match=expected_msg):
-        hull.hexagon(c, e1, e2, radius)
+def _assert_dilated_ring(pts, delta):
+    ring = hull.dilated_hull_ring(pts, delta)
+    n = _inward_normals(ring)
+    assert ring.shape[0] >= 3
+    assert np.all(ring @ n.T >= -1e-12), "ring is not convex CCW"
+    depth = np.arcsin(np.clip(pts @ n.T, -1.0, 1.0))
+    assert depth.min() >= delta - 1e-9, f"a sample is only {depth.min()!r} inside (delta {delta!r})"
+    def extent(x):
+        return np.arccos(np.clip(x @ x.T, -1.0, 1.0)).max()
+    assert extent(ring) <= extent(pts) + 4 * delta, "dilated ring spikes beyond the samples"
+
+
+def _great_circle(lat0, lon0, azimuth_deg, length_deg, n):
+    p = hull.unit_vectors(np.array([lat0]), np.array([lon0]))[0]
+    east = hull._normalise(np.cross([0.0, 0.0, 1.0], p))
+    north = np.cross(p, east)
+    az = np.radians(azimuth_deg)
+    t = np.radians(np.linspace(-length_deg / 2, length_deg / 2, n))[:, None]
+    return np.cos(t) * p + np.sin(t) * (np.sin(az) * east + np.cos(az) * north)
+
+
+@pytest.mark.parametrize("lat0, lon0, azimuth", [(30.0, -120.0, 80.0), (-62.0, 179.0, 100.0), (5.0, 10.0, 90.0)])
+def test_dilated_hull_ring_handles_a_float32_scan_line(lat0, lon0, azimuth):
+    """A MODIS-like cross-track scan line (1354 px, ~21 deg) with float32 geolocation: hull vertices are
+    almost collinear and jittered, which drove the edge-offset dilation into 'dilation too large'."""
+    la, lo = hull.to_latlon(_great_circle(lat0, lon0, azimuth, 21.0, 1354))
+    _assert_dilated_ring(hull.unit_vectors(_f32(la), _f32(lo)), SCAN_DELTA)
+
+
+@pytest.mark.parametrize("lat", [0.5, 2.0, 5.0])
+def test_dilated_hull_ring_handles_a_row_along_a_parallel(lat):
+    lon = np.linspace(-10.0, 10.0, 1354)
+    _assert_dilated_ring(hull.unit_vectors(_f32(np.full_like(lon, lat)), _f32(lon)), SCAN_DELTA)
+
+
+@pytest.mark.parametrize("lat, lon", [([12.0], [34.0]), ([12.0, 12.001], [34.0, 34.002])])
+def test_dilated_hull_ring_handles_one_or_two_points(lat, lon):
+    _assert_dilated_ring(hull.unit_vectors(np.array(lat), np.array(lon)), SCAN_DELTA)
