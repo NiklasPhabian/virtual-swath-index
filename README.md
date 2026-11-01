@@ -10,9 +10,11 @@ Design: `https://github.com/NiklasPhabian/virtual-swath-index#chunk-cover-conven
 
 ## Status
 
-Increment 1 done: `spans` (numpy interval algebra, oracle-tested against
-`ruststare`), `ChunkCoverMeta`, `ChunkCovers` (CSR companion arrays,
-icechunk write/open). No scheme backend or builder yet.
+Increment 2 done: `schemes` (`Scheme` protocol, `StareScheme` over `ruststare`),
+block extents (`ChunkCovers.concat` for granules concatenated along axis 0),
+scheme-checked `intersecting(region, scheme)`, and `ChunkCovers.build` — the
+`hull` strategy (dilated spherical convex hull per chunk → `region_cover`).
+No xarray/VirtualiZarr wiring or S2 backend yet.
 
 ```python
 import icechunk
@@ -25,7 +27,18 @@ root = zarr.open_group(session.store, mode="r")
 covers = ChunkCovers.open(root, "sea_surface_temperature")
 # region_spans: canonical (n, 2) uint64 spans in the store's DGGS position space,
 # e.g. ruststare.convex_cover(lat, lon, level) for a STARE store.
-mask = covers.intersecting(region_spans)   # bool over the chunk grid
+mask = covers.intersecting(region_spans, "stare")   # bool over the chunk grid
+```
+
+Building covers for a new granule:
+
+```python
+from virtualizarr_dggs import ChunkCovers, schemes
+
+stare = schemes.get("stare")
+covers = ChunkCovers.build(lat, lon, chunk_shape=(203, 271), scheme=stare, level=10,
+                           dilation_level=13, arrays=("sea_surface_temperature",))
+covers.write(session.store, "dggs_chunk_covers/g0")
 ```
 
 ## Development

@@ -536,3 +536,19 @@ def test_concat_mask_equals_stacked_part_masks():
 def test_concat_refuses_incompatible_parts(parts):
     with pytest.raises(ConventionError):
         ChunkCovers.concat(parts)
+
+
+def test_covers_survive_a_later_unrelated_commit(tmp_path):
+    repo = _repo(tmp_path)
+    s1 = repo.writable_session("main")
+    root = _root_with_array(s1)
+    cc = ChunkCovers(_meta(), *_two_blocks())
+    cc.write(root, "dggs_chunk_covers/g0")
+    s1.commit("covers")
+    s2 = repo.writable_session("main")
+    zarr.open_group(s2.store, mode="r+").create_array("unrelated", shape=(2,), chunks=(2,), dtype="i4")
+    s2.commit("unrelated")
+    got = ChunkCovers.open(repo.readonly_session("main").store, "x")
+    for name in ("offsets", "ranges", "extent", "block_offsets", "block_extent_offsets", "block_extents"):
+        assert np.array_equal(getattr(got, name), getattr(cc, name)), name
+    assert got.meta == cc.meta
