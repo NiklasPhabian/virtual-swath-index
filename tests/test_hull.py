@@ -75,3 +75,10 @@ def test_convex_hull_2d_drops_interior_points_of_a_square():
     xy = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5], [0.2, 0.9]])
     h = hull.convex_hull_2d(xy)
     assert h.shape == (4, 2) and _turns(h).min() > 0
+
+
+def test_convex_hull_2d_does_not_collapse_below_two_vertices():
+    xy = np.array([[0.0, 0.0], [5.0, 1e-13], [10.0, 0.0]])
+    h = hull.convex_hull_2d(xy)
+    assert h.shape[0] == 2
+    assert np.allclose(h, [[0.0, 0.0], [10.0, 0.0]])

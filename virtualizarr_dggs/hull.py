@@ -88,6 +88,8 @@ def convex_hull_2d(xy: np.ndarray, rel_eps: float = 1e-9) -> np.ndarray:
                 if cross(ring[prev_i], ring[i], ring[next_i]) <= eps:
                     ring = np.delete(ring, i, axis=0)
                     changed = True
+                    if ring.shape[0] < 3:
+                        break
                 else:
                     i += 1
     
