@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import numpy as np
 
 
@@ -95,4 +96,67 @@ def convex_hull_2d(xy: np.ndarray, rel_eps: float = 1e-9) -> np.ndarray:
     
     if ring.shape[0] <= 2:
         return np.array([pts[0], pts[-1]]) if np.linalg.norm(pts[-1] - pts[0]) > rel_eps * scale else pts[:1]
+    return ring
+
+
+def dilate(ring: np.ndarray, delta: float) -> np.ndarray:
+    """Offset each edge's great circle outward by `delta`; new vertex i is where offset edges i-1 and i meet."""
+    ring = np.asarray(ring, dtype=np.float64).reshape(-1, 3)
+    if ring.shape[0] < 3:
+        raise HullError("dilate needs a ring of at least three vertices")
+    n = _normalise(np.cross(ring, np.roll(ring, -1, axis=0)))  # inward normals (CCW ring)
+    s = math.sin(delta)
+    a, b = np.roll(n, 1, axis=0), n                               # edges i-1 and i at vertex i
+    g = np.einsum("ij,ij->i", a, b)
+    if np.any(1.0 + g < 1e-12):
+        raise HullError("ring has a straight corner")
+    alpha = -s / (1.0 + g)
+    disc = 1.0 - 2.0 * s * s / (1.0 + g)
+    if np.any(disc < 0.0):
+        raise HullError("dilation too large for a corner angle of this ring")
+    axb = np.cross(a, b)
+    gamma = np.sqrt(disc) / np.linalg.norm(axb, axis=1)
+    sign = np.sign(np.einsum("ij,ij->i", axb, ring))
+    out = alpha[:, None] * (a + b) + (sign * gamma)[:, None] * axb
+    return _normalise(out)
+
+
+def hexagon(c: np.ndarray, e1: np.ndarray, e2: np.ndarray, radius: float) -> np.ndarray:
+    """Regular CCW hexagon of angular radius `radius` about `c` (radius < pi/2)."""
+    if not 0.0 < radius < math.pi / 2:
+        raise HullError(f"hexagon radius {radius} out of (0, pi/2)")
+    theta = np.arange(6) * (math.pi / 3)
+    rim = np.cos(theta)[:, None] * e1[None, :] + np.sin(theta)[:, None] * e2[None, :]
+    return math.cos(radius) * c[None, :] + math.sin(radius) * rim
+
+
+def _dedupe_ring(ring: np.ndarray, min_sep: float = 1e-9) -> np.ndarray:
+    keep = [0]
+    for i in range(1, ring.shape[0]):
+        if np.arccos(np.clip(ring[i] @ ring[keep[-1]], -1.0, 1.0)) >= min_sep:
+            keep.append(i)
+    if len(keep) > 1 and np.arccos(np.clip(ring[keep[-1]] @ ring[keep[0]], -1.0, 1.0)) < min_sep:
+        keep.pop()
+    return ring[keep]
+
+
+def dilated_hull_ring(xyz: np.ndarray, delta: float) -> np.ndarray:
+    """Convex CCW ring of unit vectors containing every sample at least `delta` radians inside."""
+    xyz = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+    c, e1, e2, xy = project(xyz)
+    h2 = convex_hull_2d(xy)
+    if h2.shape[0] >= 3:
+        grown = dilate(unproject(c, e1, e2, h2), delta)
+    else:
+        r_max = float(np.max(np.arccos(np.clip(xyz @ c, -1.0, 1.0))))
+        # For a regular hexagon, edge distance from center = radius * cos(pi/6)
+        # To ensure samples at r_max are delta inside: radius * cos(pi/6) - r_max >= delta
+        # So: radius >= (r_max + delta) / cos(pi/6)
+        hexagon_radius = (r_max + delta) / math.cos(math.pi / 6)
+        grown = hexagon(c, e1, e2, hexagon_radius)
+    # Re-hull so numerical slack cannot leave a concave or clockwise ring.
+    c2, f1, f2, xy2 = project(grown)
+    ring = _dedupe_ring(unproject(c2, f1, f2, convex_hull_2d(xy2)))
+    if ring.shape[0] < 3:
+        raise HullError("dilated ring degenerated to fewer than three vertices")
     return ring

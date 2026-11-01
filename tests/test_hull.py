@@ -82,3 +82,60 @@ def test_convex_hull_2d_does_not_collapse_below_two_vertices():
     h = hull.convex_hull_2d(xy)
     assert h.shape[0] == 2
     assert np.allclose(h, [[0.0, 0.0], [10.0, 0.0]])
+
+
+def _inward_normals(ring):
+    return hull._normalise(np.cross(ring, np.roll(ring, -1, axis=0)))
+
+
+def _square_ring(side_deg):
+    h = side_deg / 2
+    return hull.unit_vectors(np.array([-h, -h, h, h]), np.array([-h, h, h, -h]))
+
+
+def test_dilate_keeps_every_original_vertex_at_least_delta_inside():
+    ring = _square_ring(2.0)
+    delta = np.radians(0.1)
+    out = hull.dilate(ring, delta)
+    assert out.shape == ring.shape and np.allclose(np.linalg.norm(out, axis=1), 1.0)
+    # Signed angular distance of each original vertex (row) from each dilated edge (col).
+    dist = np.arcsin(ring @ _inward_normals(out).T)
+    # Every original vertex is at least delta inside every dilated edge...
+    assert dist.min() >= delta - 1e-12
+    # ...and exactly delta (up to the great-circle bulge of the offset small circle) from its two adjacent edges.
+    k = ring.shape[0]
+    adjacent = np.array([dist[i, i] for i in range(k)] + [dist[(i + 1) % k, i] for i in range(k)])
+    assert np.all(adjacent >= delta) and np.all(adjacent <= delta + 1e-6)
+
+
+def test_dilate_refuses_delta_too_large_for_the_corner_angle():
+    with pytest.raises(hull.HullError):
+        hull.dilate(_square_ring(0.01), np.radians(60.0))
+
+
+def test_hexagon_is_ccw_at_the_requested_angular_radius():
+    c, e1, e2, _ = hull.project(hull.unit_vectors(np.array([40.0]), np.array([-100.0])))
+    hx = hull.hexagon(c, e1, e2, 0.05)
+    assert hx.shape == (6, 3)
+    assert np.allclose(np.arccos(hx @ c), 0.05)
+    assert np.all(np.einsum("ij,j->i", np.cross(hx, np.roll(hx, -1, axis=0)), c) > 0)
+
+
+@pytest.mark.parametrize("lat, lon", [
+    (np.array([[10.0, 10.0, 10.1], [10.2, 10.2, 10.3]]), np.array([[20.0, 20.1, 20.2], [20.0, 20.1, 20.2]])),
+    (np.array([[10.0, 10.0]]), np.array([[20.0, 20.0]])),            # one distinct point -> hexagon
+    (np.array([[10.0, 10.5, 11.0]]), np.array([[20.0, 20.0, 20.0]])),  # collinear -> hexagon
+    (np.array([[89.5, 89.5, 89.5]]), np.array([[0.0, 120.0, -120.0]])),  # around the pole
+    (np.array([[0.0, 0.0, 0.5]]), np.array([[179.9, -179.9, 180.0]])),   # across the antimeridian
+])
+def test_dilated_hull_ring_contains_every_sample_at_least_delta_inside(lat, lon):
+    delta = np.radians(0.2)
+    pts = hull.unit_vectors(lat.ravel(), lon.ravel())
+    ring = hull.dilated_hull_ring(pts, delta)
+    assert ring.shape[0] >= 3
+    n = _inward_normals(ring)
+    assert np.all(pts @ n.T >= np.sin(delta) - 1e-9), "a sample is less than delta inside the ring"
+    # Convex and CCW: every vertex is on the inside of every edge.
+    assert np.all(ring @ n.T >= -1e-12)
+    steps = np.arccos(np.clip(np.einsum("ij,ij->i", ring, np.roll(ring, -1, axis=0)), -1, 1))
+    assert steps.min() >= 1e-9
