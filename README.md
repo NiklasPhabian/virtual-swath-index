@@ -64,3 +64,18 @@ The DMR++ sidecar is not advertised in CMR; the tool derives
 bytes (`open_virtual`) needs an Earthdata Login in `~/.netrc`
 (`machine urs.earthdata.nasa.gov`) or `EARTHDATA_USERNAME`/
 `EARTHDATA_PASSWORD`; with credentials present the `network` test runs too.
+
+## Demo (MODIS-Aqua L2P SST)
+
+```bash
+python -m virtualizarr_dggs.demo inputs                 # step 1: granule, DMR++, byte reach
+python -m virtualizarr_dggs.demo build --repo ./sst-repo  # step 2: virtual manifest + covers (needs URS creds)
+python -m virtualizarr_dggs.demo query --repo ./sst-repo  # step 3: region query; exit 1 on any false negative
+```
+
+`build` writes the DMR++ manifest with `vds.vz.to_icechunk` and the
+`dggs_chunk_cover` companions into a local icechunk repo whose config
+registers the PO.DAAC HTTPS container without credentials; `query` opens it
+with the URS bearer token in an open-time config only (never persisted).
+Over-fetch is bytes fetched / bytes kept, measured through
+`store.getsize` on the selected chunk keys.

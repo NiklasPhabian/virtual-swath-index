@@ -5,6 +5,26 @@ tests missed them.
 
 ## Unreleased
 
+### Demo steps 2–3
+
+#### Added
+- `ChunkCoverMeta.chunk_slice`; `spans.intersects_each[_distinct]`.
+- `virtualizarr_dggs.query`: `chunk_keys`, `fetched_bytes` (icechunk `getsize`,
+  no data read), `read_chunks` (chunk-aligned), `pixels_in_region`
+  (speedy-subset post-filter).
+- `demo.store` (`create_repo`, `open_repo` with open-time-only URS token,
+  `add_covers`, `build_store`), `demo.query` (`run_query`, over-fetch and
+  brute-force false-negative check), CLI subcommands `inputs|build|query`.
+
+#### Changed
+- `build.build` enumerates chunks through `chunk_slice` (behaviour unchanged;
+  `test_build` is the guard).
+
+#### Notes
+- Post-filter level is `max(pixel_level, region_level)` (the finer level);
+  `min` would make the test a superset. The
+  (region 12, pixel 10) test case guards it.
+
 ### Demo step 1
 
 #### Added

@@ -1,9 +1,13 @@
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 import zarr
 
 from virtualizarr_dggs import query as q
 from virtualizarr_dggs.covers import ChunkCovers
+from virtualizarr_dggs.demo import cli
 from virtualizarr_dggs.demo import query as demo_query
 from virtualizarr_dggs.demo import store as demo_store
 
@@ -55,8 +59,13 @@ def test_run_query_has_no_false_negatives_and_consistent_counts(covered_root, st
     assert rep.query_seconds >= 0.0
 
 
-def test_run_query_reports_false_negatives_when_covers_are_broken(native_store, stare):
-    repo, _ = native_store
+def _poison_covers(repo, stare) -> None:
+    """Write covers over `repo`'s main branch, then replace every chunk's cover with a span the region
+    can never meet, so the region query must report false negatives.
+
+    Shared by the broken-covers and CLI exit-code tests, which reuse the
+    exact same poisoning without re-deriving it.
+    """
     session = repo.writable_session("main")
     root = zarr.open_group(session.store, mode="r+")
     covers, _ = demo_store.add_covers(root, scheme=stare, level=8, dilation_level=11, arrays=(ARR,))
@@ -76,6 +85,11 @@ def test_run_query_reports_false_negatives_when_covers_are_broken(native_store, 
         z[:] = coalesced
     g["block_extent_offsets"][:] = np.array([0, coalesced.shape[0]], dtype=np.int64)
     session.commit("broken covers")
+
+
+def test_run_query_reports_false_negatives_when_covers_are_broken(native_store, stare):
+    repo, _ = native_store
+    _poison_covers(repo, stare)
     ro = zarr.open_group(repo.readonly_session("main").store, mode="r")
     rep = demo_query.run_query(ro, ARR, RING_LAT, RING_LON, scheme=stare, region_level=11, pixel_level=11)
     assert rep.false_negatives > 0
@@ -88,3 +102,55 @@ def test_format_query_report_mentions_every_number():
     text = "\n".join(demo_query.format_query_report(rep))
     for token in ("3/12", "600", "200", "3.00", "100", "300", "false negatives: 0"):
         assert token in text, token
+
+
+def test_default_region_is_a_box_around_the_central_valid_pixel():
+    lat = np.full((5, 7), np.nan)
+    lon = np.full((5, 7), np.nan)
+    lat[2, 3], lon[2, 3] = 10.0, 20.0
+    rlat, rlon = cli.default_region(lat, lon, half_deg=2.0)
+    assert sorted(set(rlat.tolist())) == [8.0, 12.0] and sorted(set(rlon.tolist())) == [18.0, 22.0]
+    assert rlat.shape == rlon.shape == (4,)
+
+
+# Reuses the same RING_LAT/RING_LON corner ring and (region_level=11, pixel_level=11) pair as
+# test_demo_query.py's covered_root case: that fixture's build (level=12, dilation_level=14) and the
+# centred ring would select every chunk, so a passing-but-vacuous CLI test
+# needs the same non-trivial ring and levels.
+def test_cli_query_runs_against_a_local_store_and_exits_zero(covered_root, tmp_path, capsys):
+    region = ",".join(f"{lat},{lon}" for lat, lon in zip(RING_LAT.tolist(), RING_LON.tolist(), strict=True))
+    code = cli.main(["query", "--repo", str(tmp_path / "repo"), "--region", region,
+                     "--region-level", "11", "--pixel-level", "11"])
+    out = capsys.readouterr().out
+    assert code == 0 and "false negatives: 0" in out and "over-fetch:" in out
+
+
+def test_cli_query_exits_one_on_false_negatives(native_store, stare, tmp_path, capsys):
+    repo, _ = native_store
+    _poison_covers(repo, stare)
+    region = ",".join(f"{lat},{lon}" for lat, lon in zip(RING_LAT.tolist(), RING_LON.tolist(), strict=True))
+    code = cli.main(["query", "--repo", str(tmp_path / "repo"), "--region", region,
+                     "--region-level", "11", "--pixel-level", "11"])
+    assert code == 1 and "false negatives:" in capsys.readouterr().out
+
+
+def test_bare_module_invocation_still_runs_inputs_help():
+    proc = subprocess.run([sys.executable, "-m", "virtualizarr_dggs.demo", "--help"], capture_output=True, text=True)
+    assert proc.returncode == 0 and "inputs" in proc.stdout and "build" in proc.stdout and "query" in proc.stdout
+
+
+@pytest.mark.network
+def test_build_and_query_real_granule(tmp_path, stare):
+    from virtualizarr_dggs.demo.inputs import DEFAULT_TEMPORAL, find_granules, open_virtual
+
+    ref = find_granules("MODIS_A-JPL-L2P-v2019.0", DEFAULT_TEMPORAL, limit=1)[0]
+    token = cli.edl_token()
+    rep = demo_store.build_store(tmp_path / "repo", open_virtual(ref), scheme=stare, level=10, dilation_level=13,
+                                 arrays=(ARR,), token=token)
+    assert rep.n_chunks > 0 and rep.manifest_bytes > 0
+    root = zarr.open_group(demo_store.open_repo(tmp_path / "repo", token=token).readonly_session("main").store,
+                           mode="r")
+    rlat, rlon = cli.default_region(root["lat"][:], root["lon"][:])
+    q2 = demo_query.run_query(root, ARR, rlat, rlon, scheme=stare, region_level=12, pixel_level=13)
+    assert q2.false_negatives == 0
+    assert 0 < q2.overfetch < 50

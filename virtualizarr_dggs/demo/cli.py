@@ -1,0 +1,121 @@
+"""`python -m virtualizarr_dggs.demo {inputs,build,query}`."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+import numpy as np
+import zarr
+
+from . import inputs
+from .query import format_query_report, run_query
+from .store import build_store, open_repo
+
+SHORT_NAME = "MODIS_A-JPL-L2P-v2019.0"
+ARRAY = "sea_surface_temperature"
+
+
+def default_region(lat: np.ndarray, lon: np.ndarray, half_deg: float = 2.0) -> tuple[np.ndarray, np.ndarray]:
+    """Square of ±half_deg around the valid pixel nearest the grid centre, as a CCW ring."""
+    valid = np.argwhere(np.isfinite(lat) & np.isfinite(lon))
+    if valid.size == 0:
+        raise ValueError("no valid geolocation")
+    centre = np.array(lat.shape) / 2.0
+    i, j = valid[np.argmin(((valid - centre) ** 2).sum(axis=1))]
+    la, lo = float(lat[i, j]), float(lon[i, j])
+    return (np.array([la - half_deg, la - half_deg, la + half_deg, la + half_deg]),
+            np.array([lo - half_deg, lo + half_deg, lo + half_deg, lo - half_deg]))
+
+
+def edl_token() -> str | None:
+    """Bearer token from a non-interactive earthaccess login, or None when no credentials are configured."""
+    if not inputs.has_earthdata_credentials():
+        return None
+    import earthaccess
+
+    for strategy in ("environment", "netrc"):
+        try:
+            auth = earthaccess.login(strategy=strategy)
+        except Exception:  # earthaccess raises several unrelated types here; absence of a token is the signal
+            continue
+        token = getattr(auth, "token", None) or {}
+        if token.get("access_token"):
+            return str(token["access_token"])
+    return None
+
+
+def _parse_region(text: str) -> tuple[np.ndarray, np.ndarray]:
+    vals = [float(v) for v in text.split(",")]
+    if len(vals) < 6 or len(vals) % 2:
+        raise argparse.ArgumentTypeError("--region needs lat,lon pairs, at least three")
+    arr = np.array(vals).reshape(-1, 2)
+    return arr[:, 0], arr[:, 1]
+
+
+def _scheme():
+    from ..schemes.stare import StareScheme
+
+    return StareScheme()
+
+
+def _build(args) -> int:
+    refs = inputs.find_granules(args.short_name, (args.start, args.end), limit=10)
+    if args.granule:
+        refs = [r for r in refs if r.name == args.granule]
+    if not refs:
+        print("no granule found", file=sys.stderr)
+        return 2
+    rep = build_store(args.repo, inputs.open_virtual(refs[0]), scheme=_scheme(), level=args.level,
+                      dilation_level=args.dilation_level, arrays=(args.array,), token=edl_token())
+    print(f"granule: {refs[0].name}")
+    print(f"chunks: {rep.n_chunks}  intervals: {rep.n_intervals} (max/chunk {rep.max_intervals})")
+    print(f"manifest bytes: {rep.manifest_bytes}  build seconds: {rep.build_seconds:.2f}")
+    return 0
+
+
+def _query(args) -> int:
+    repo = open_repo(args.repo, token=edl_token())
+    root = zarr.open_group(repo.readonly_session("main").store, mode="r")
+    if args.region:
+        rlat, rlon = args.region
+    else:
+        rlat, rlon = default_region(root["lat"][:], root["lon"][:])
+    rep = run_query(root, args.array, rlat, rlon, scheme=_scheme(), region_level=args.region_level,
+                    pixel_level=args.pixel_level)
+    print("\n".join(format_query_report(rep)))
+    return 0 if rep.false_negatives == 0 else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="python -m virtualizarr_dggs.demo")
+    sub = p.add_subparsers(dest="cmd")
+    sub.add_parser("inputs", help="step 1: verify granule + DMR++ + byte reach").set_defaults(fn=None)
+    b = sub.add_parser("build", help="step 2: virtual manifest + covers -> local icechunk repo")
+    b.add_argument("--repo", required=True)
+    b.add_argument("--short-name", default=SHORT_NAME)
+    b.add_argument("--start", default=inputs.DEFAULT_TEMPORAL[0])
+    b.add_argument("--end", default=inputs.DEFAULT_TEMPORAL[1])
+    b.add_argument("--granule", default=None)
+    b.add_argument("--array", default=ARRAY)
+    b.add_argument("--level", type=int, default=10)
+    b.add_argument("--dilation-level", type=int, default=13)
+    b.set_defaults(fn=_build)
+    qp = sub.add_parser("query", help="step 3: region query with over-fetch and false-negative check")
+    qp.add_argument("--repo", required=True)
+    qp.add_argument("--array", default=ARRAY)
+    qp.add_argument("--region", type=_parse_region, default=None, help="lat,lon,lat,lon,... (CCW ring)")
+    qp.add_argument("--region-level", type=int, default=12)
+    qp.add_argument("--pixel-level", type=int, default=13)
+    qp.set_defaults(fn=_query)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] not in {"inputs", "build", "query", "-h", "--help"}:
+        return inputs.main(argv)  # backwards compatible: bare invocation == step-1 report
+    args = p.parse_args(argv)
+    if args.cmd == "inputs":
+        return inputs.main(argv[1:])  # inputs.main has its own --short-name/--temporal; forward them
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
