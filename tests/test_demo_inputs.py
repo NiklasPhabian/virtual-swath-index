@@ -1,4 +1,7 @@
 import json
+import sys
+import types
+import warnings
 from pathlib import Path
 
 import pytest
@@ -96,18 +99,15 @@ def test_probe_reports_missing_object_as_404_without_raising():
 def test_default_head_turns_http_error_into_status(monkeypatch):
     import io
     import urllib.error
-    import urllib.request
 
     def boom(req, timeout):
         raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO())
 
-    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    monkeypatch.setattr(inputs, "_opener_open", boom)
     assert inputs._head("https://example.invalid/missing") == (404, None)
 
 
 def test_default_head_issues_a_head_request_and_reads_content_length(monkeypatch):
-    import urllib.request
-
     class Resp:
         status = 200
         headers = {"Content-Length": "21581098"}
@@ -120,17 +120,35 @@ def test_default_head_issues_a_head_request_and_reads_content_length(monkeypatch
 
     seen = {}
 
-    def fake_urlopen(req, timeout):
+    def fake_open(req, timeout):
         seen["method"] = req.get_method()
         return Resp()
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(inputs, "_opener_open", fake_open)
     assert inputs._head("https://example.invalid/x.nc") == (200, 21581098)
     assert seen["method"] == "HEAD"
 
 
+def test_head_redirect_stays_head_on_every_python_version():
+    import urllib.request
+
+    newurl = "https://cloudfront.example/signed?x=1"
+    req = urllib.request.Request("https://example.invalid/x.nc", method="HEAD")
+    new = inputs._KeepHeadRedirect().redirect_request(req, None, 303, "See Other", {}, newurl)
+    assert new.get_method() == "HEAD"
+    assert new.full_url == newurl
+
+
+def test_head_redirect_ignores_non_redirect_codes():
+    import urllib.request
+
+    req = urllib.request.Request("https://example.invalid/x.nc", method="HEAD")
+    assert inputs._KeepHeadRedirect().redirect_request(req, None, 300, "Multiple", {}, "https://a/b") is None
+
+
 def test_has_earthdata_credentials_reads_env_or_netrc(monkeypatch, tmp_path):
-    monkeypatch.delenv("EARTHDATA_USERNAME", raising=False)
+    for var in ("EARTHDATA_USERNAME", "EARTHDATA_PASSWORD", "EARTHDATA_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("NETRC", str(tmp_path / "absent"))
     assert inputs.has_earthdata_credentials() is False
 
@@ -141,33 +159,101 @@ def test_has_earthdata_credentials_reads_env_or_netrc(monkeypatch, tmp_path):
 
     monkeypatch.setenv("NETRC", str(tmp_path / "absent"))
     monkeypatch.setenv("EARTHDATA_USERNAME", "u")
+    assert inputs.has_earthdata_credentials() is False
+    monkeypatch.setenv("EARTHDATA_PASSWORD", "p")
+    assert inputs.has_earthdata_credentials() is True
+
+    monkeypatch.delenv("EARTHDATA_USERNAME")
+    monkeypatch.delenv("EARTHDATA_PASSWORD")
+    monkeypatch.setenv("EARTHDATA_TOKEN", "t")
     assert inputs.has_earthdata_credentials() is True
 
 
-def test_open_virtual_raises_credentials_error_when_login_fails(monkeypatch, umm):
-    import sys
-    import types
+def test_has_earthdata_credentials_is_false_for_undecodable_netrc(monkeypatch, tmp_path):
+    for var in ("EARTHDATA_USERNAME", "EARTHDATA_PASSWORD", "EARTHDATA_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    netrc = tmp_path / "netrc"
+    netrc.write_bytes(b"\xff\xfe")
+    monkeypatch.setenv("NETRC", str(netrc))
+    assert inputs.has_earthdata_credentials() is False
 
-    class Auth:
-        authenticated = False
 
+class _Auth:
+    def __init__(self, authenticated):
+        self.authenticated = authenticated
+
+
+def _fake_earthaccess(monkeypatch, **attrs):
     fake = types.ModuleType("earthaccess")
-    fake.login = lambda *a, **k: Auth()
+    fake.exceptions = types.ModuleType("earthaccess.exceptions")
+    fake.exceptions.LoginStrategyUnavailable = type("LoginStrategyUnavailable", (Exception,), {})
+    fake.exceptions.LoginAttemptFailure = type("LoginAttemptFailure", (Exception,), {})
+    for k, v in attrs.items():
+        setattr(fake, k, v)
     monkeypatch.setitem(sys.modules, "earthaccess", fake)
+    monkeypatch.setitem(sys.modules, "earthaccess.exceptions", fake.exceptions)
+    return fake
+
+
+def test_open_virtual_raises_credentials_error_when_login_fails(monkeypatch, umm):
+    _fake_earthaccess(monkeypatch, login=lambda **k: _Auth(False))
     with pytest.raises(inputs.CredentialsError, match="EARTHDATA_USERNAME"):
         inputs.open_virtual(inputs.GranuleRef.from_umm(umm))
 
 
+def test_open_virtual_tries_environment_then_netrc_never_default_login(monkeypatch, umm):
+    strategies = []
+    fake = _fake_earthaccess(
+        monkeypatch,
+        search_data=lambda **kw: ["g"],
+        virtualize=lambda g, **kw: "dataset",
+    )
+
+    def login(strategy):
+        strategies.append(strategy)
+        if strategy == "environment":
+            raise fake.exceptions.LoginStrategyUnavailable()
+        return _Auth(True)
+
+    fake.login = login
+    assert inputs.open_virtual(inputs.GranuleRef.from_umm(umm)) == "dataset"
+    assert strategies == ["environment", "netrc"]
+
+
+def test_open_virtual_raises_credentials_error_when_every_strategy_is_rejected(monkeypatch, umm):
+    fake = _fake_earthaccess(monkeypatch)
+
+    def login(strategy):
+        raise fake.exceptions.LoginAttemptFailure()
+
+    fake.login = login
+    with pytest.raises(inputs.CredentialsError):
+        inputs.open_virtual(inputs.GranuleRef.from_umm(umm))
+
+
+def test_open_virtual_raises_lookup_error_when_cmr_returns_no_granule(monkeypatch, umm):
+    _fake_earthaccess(monkeypatch, login=lambda **k: _Auth(True), search_data=lambda **kw: [])
+    with pytest.raises(LookupError, match=NAME):
+        inputs.open_virtual(inputs.GranuleRef.from_umm(umm))
+
+
+def test_open_virtual_surfaces_earthaccess_hdf_fallback_warning_as_error(monkeypatch, umm):
+    def virtualize(granules, **kw):
+        warnings.warn("falling back", UserWarning)
+        return "dataset"
+
+    _fake_earthaccess(
+        monkeypatch,
+        login=lambda **k: _Auth(True),
+        search_data=lambda **kw: ["g"],
+        virtualize=virtualize,
+    )
+    with pytest.raises(UserWarning):
+        inputs.open_virtual(inputs.GranuleRef.from_umm(umm))
+
+
 def test_open_virtual_searches_by_name_and_virtualizes_indirect(monkeypatch, umm):
-    import sys
-    import types
-
-    class Auth:
-        authenticated = True
-
     calls = {}
-    fake = types.ModuleType("earthaccess")
-    fake.login = lambda *a, **k: Auth()
 
     def search_data(**kw):
         calls["search"] = kw
@@ -177,9 +263,12 @@ def test_open_virtual_searches_by_name_and_virtualizes_indirect(monkeypatch, umm
         calls["virtualize"] = (granules, kw)
         return "dataset"
 
-    fake.search_data = search_data
-    fake.virtualize = virtualize
-    monkeypatch.setitem(sys.modules, "earthaccess", fake)
+    _fake_earthaccess(
+        monkeypatch,
+        login=lambda **k: _Auth(True),
+        search_data=search_data,
+        virtualize=virtualize,
+    )
 
     ref = inputs.GranuleRef.from_umm(umm)
     assert inputs.open_virtual(ref) == "dataset"
@@ -188,6 +277,7 @@ def test_open_virtual_searches_by_name_and_virtualizes_indirect(monkeypatch, umm
     assert granules == ["granule"]
     assert kw["access"] == "indirect"
     assert kw["parser"] == "DMRPPParser"
+    assert kw["parallel"] is False
 
 
 @pytest.mark.network
@@ -204,17 +294,25 @@ def test_modis_a_l2p_sidecar_opens_as_virtual_dataset_with_swath_geolocation():
         assert ds[v].shape[-2:] == (ds.sizes["nj"], ds.sizes["ni"])
 
 
-def test_report_lists_granule_sidecar_and_byte_reach_status(cmr_page, monkeypatch):
-    monkeypatch.delenv("EARTHDATA_USERNAME", raising=False)
+TEMPORAL = ("2024-06-15T00:00:00Z", "2024-06-15T00:01:00Z")
+
+
+def _no_credentials(monkeypatch):
+    for var in ("EARTHDATA_USERNAME", "EARTHDATA_PASSWORD", "EARTHDATA_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("NETRC", "/nonexistent")
+
+
+def test_report_lists_granule_sidecar_and_byte_reach_status(cmr_page, monkeypatch):
+    _no_credentials(monkeypatch)
     heads = {HTTPS + ".dmrpp": (200, 37339), HTTPS: (200, 21581098)}
-    lines = inputs.report(
+    findings = inputs.report(
         "MODIS_A-JPL-L2P-v2019.0",
-        ("2024-06-15T00:00:00Z", "2024-06-15T00:01:00Z"),
+        TEMPORAL,
         fetch_json=lambda url: cmr_page,
         head=lambda url: heads[url],
     )
-    text = "\n".join(lines)
+    text = "\n".join(inputs.format_report("MODIS_A-JPL-L2P-v2019.0", TEMPORAL, findings))
     assert NAME in text
     assert "dmrpp: exists (37339 bytes)" in text
     assert "granule: exists (21581098 bytes)" in text
@@ -222,27 +320,53 @@ def test_report_lists_granule_sidecar_and_byte_reach_status(cmr_page, monkeypatc
 
 
 def test_report_marks_missing_sidecar_and_main_exits_nonzero(cmr_page, monkeypatch, capsys):
-    monkeypatch.delenv("EARTHDATA_USERNAME", raising=False)
-    monkeypatch.setenv("NETRC", "/nonexistent")
+    _no_credentials(monkeypatch)
     monkeypatch.setattr(inputs, "_fetch_json", lambda url: cmr_page)
     monkeypatch.setattr(inputs, "_head", lambda url: (404, None))
-    rc = inputs.main(["--temporal", "2024-06-15T00:00:00Z", "2024-06-15T00:01:00Z"])
+    rc = inputs.main(["--temporal", *TEMPORAL])
     out = capsys.readouterr().out
     assert "dmrpp: missing (404)" in out
     assert rc == 1
 
 
-def test_report_uses_open_fn_when_credentials_present(cmr_page, monkeypatch):
-    monkeypatch.setenv("EARTHDATA_USERNAME", "u")
+def test_main_exits_zero_when_every_sidecar_exists(cmr_page, monkeypatch, capsys):
+    _no_credentials(monkeypatch)
+    monkeypatch.setattr(inputs, "_fetch_json", lambda url: cmr_page)
+    monkeypatch.setattr(inputs, "_head", lambda url: (200, 5))
+    assert inputs.main(["--temporal", *TEMPORAL]) == 0
+    assert "dmrpp: exists (5 bytes)" in capsys.readouterr().out
 
+
+def test_main_exits_nonzero_and_says_none_found_when_cmr_returns_no_granules(monkeypatch, capsys):
+    _no_credentials(monkeypatch)
+    monkeypatch.setattr(inputs, "_fetch_json", lambda url: {"items": []})
+    assert inputs.main(["--temporal", *TEMPORAL]) == 1
+    assert "granules: none found" in capsys.readouterr().out
+
+
+def test_report_uses_open_fn_when_credentials_present(cmr_page):
     class DS:
         sizes = {"nj": 2030, "ni": 1354}
 
-    lines = inputs.report(
+    findings = inputs.report(
         "MODIS_A-JPL-L2P-v2019.0",
-        ("2024-06-15T00:00:00Z", "2024-06-15T00:01:00Z"),
+        TEMPORAL,
         fetch_json=lambda url: cmr_page,
         head=lambda url: (200, 1),
         open_fn=lambda ref: DS(),
     )
-    assert any("bytes: ok" in ln and "nj=2030" in ln and "ni=1354" in ln for ln in lines)
+    assert [f.bytes for f in findings] == ["ok (ni=1354 nj=2030)"]
+
+
+def test_report_records_failed_open_as_finding_without_raising(cmr_page):
+    def boom(ref):
+        raise RuntimeError("no bytes")
+
+    findings = inputs.report(
+        "MODIS_A-JPL-L2P-v2019.0",
+        TEMPORAL,
+        fetch_json=lambda url: cmr_page,
+        head=lambda url: (200, 1),
+        open_fn=boom,
+    )
+    assert findings[0].bytes.startswith("failed (RuntimeError")

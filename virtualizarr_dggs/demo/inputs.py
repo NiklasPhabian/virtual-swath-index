@@ -9,6 +9,7 @@ import posixpath
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -80,11 +81,30 @@ def find_granules(
     return [GranuleRef.from_umm(item["umm"]) for item in page.get("items", [])]
 
 
+class _KeepHeadRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows redirects as HEAD; Python < 3.13 would silently turn them into GET."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if code not in (301, 302, 303, 307, 308) or req.get_method() not in ("HEAD", "GET"):
+            return None
+        return urllib.request.Request(
+            newurl,
+            headers=req.headers,
+            origin_req_host=req.origin_req_host,
+            unverifiable=True,
+            method="HEAD",
+        )
+
+
+def _opener_open(req: urllib.request.Request, timeout: float):
+    return urllib.request.build_opener(_KeepHeadRedirect).open(req, timeout=timeout)
+
+
 def _head(url: str) -> tuple[int, int | None]:
     """HEAD with redirects followed; 4xx/5xx become a status, not an exception."""
     req = urllib.request.Request(url, method="HEAD")
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with _opener_open(req, timeout=30) as resp:
             length = resp.headers.get("Content-Length")
             return resp.status, int(length) if length is not None else None
     except urllib.error.HTTPError as e:
@@ -105,6 +125,7 @@ class Probe:
 
 
 def probe(url: str, *, head: Callable[[str], tuple[int, int | None]] = _head) -> Probe:
+    """HEAD `url` through `head` and wrap the outcome; `head` is injectable so tests stay offline."""
     status, size = head(url)
     return Probe(url=url, status=status, size=size)
 
@@ -117,30 +138,60 @@ class CredentialsError(RuntimeError):
 
 
 def has_earthdata_credentials() -> bool:
-    if os.environ.get("EARTHDATA_USERNAME"):
+    """Presence heuristic for credentials earthaccess can read non-interactively; it does not test a login."""
+    env = os.environ.get
+    if env("EARTHDATA_TOKEN") or (env("EARTHDATA_USERNAME") and env("EARTHDATA_PASSWORD")):
         return True
-    netrc = Path(os.environ.get("NETRC") or Path.home() / ".netrc")
+    netrc = Path(env("NETRC") or Path.home() / ".netrc")
     try:
         return EDL_HOST in netrc.read_text()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return False
 
 
 def open_virtual(ref: GranuleRef) -> xr.Dataset:
-    """Open the granule's DMR++ as a virtual dataset over authenticated HTTPS (works off-AWS)."""
-    import earthaccess
+    """Open the granule's DMR++ as a virtual dataset over authenticated HTTPS (works off-AWS).
 
-    auth = earthaccess.login()
-    if not getattr(auth, "authenticated", False):
+    Warnings are errors here: earthaccess silently falls back to the HDF parser when the sidecar is missing.
+    """
+    import earthaccess
+    from earthaccess.exceptions import LoginAttemptFailure, LoginStrategyUnavailable
+
+    authenticated = False
+    for strategy in ("environment", "netrc"):  # never the default "all": it prompts on stdin
+        try:
+            auth = earthaccess.login(strategy=strategy)
+        except (LoginStrategyUnavailable, LoginAttemptFailure):
+            continue
+        if getattr(auth, "authenticated", False):
+            authenticated = True
+            break
+    if not authenticated:
         raise CredentialsError(
             "Earthdata Login failed. Provide credentials in ~/.netrc "
             f"(machine {EDL_HOST}) or EARTHDATA_USERNAME/EARTHDATA_PASSWORD."
         )
     granules = earthaccess.search_data(short_name=ref.short_name, granule_name=ref.name)
-    return earthaccess.virtualize(granules, access="indirect", parser="DMRPPParser")
+    if not granules:
+        raise LookupError(f"CMR returned no granule named {ref.name} in {ref.short_name}")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        return earthaccess.virtualize(
+            granules, access="indirect", parser="DMRPPParser", parallel=False
+        )
 
 
 DEFAULT_TEMPORAL = ("2024-06-15T00:00:00Z", "2024-06-15T00:01:00Z")
+
+
+@dataclass(frozen=True)
+class GranuleFindings:
+    """Per-granule outcome of the input check; `bytes` is the human-readable byte-reach fragment."""
+
+    ref: GranuleRef
+    granule: Probe
+    dmrpp: Probe
+    bytes: str
 
 
 def report(
@@ -150,34 +201,39 @@ def report(
     fetch_json: Callable[[str], Mapping] = _fetch_json,
     head: Callable[[str], tuple[int, int | None]] = _head,
     open_fn: Callable[[GranuleRef], object] | None = None,
-) -> list[str]:
-    """Findings lines for spec §5.1; absence of a sidecar or of credentials is a finding, not an error."""
-    lines = [f"collection: {short_name}  temporal: {temporal[0]} .. {temporal[1]}"]
+) -> list[GranuleFindings]:
+    """Findings for spec §5.1; absence of a sidecar or of credentials is a finding, not an error."""
     refs = find_granules(short_name, temporal, fetch_json=fetch_json)
-    if not refs:
-        return lines + ["granules: none found"]
-    creds = has_earthdata_credentials()
-    opener = open_fn or (open_virtual if creds else None)
+    opener = open_fn or (open_virtual if has_earthdata_credentials() else None)
+    findings = []
     for ref in refs:
-        lines.append(f"granule {ref.name}")
-        for label, url in (("granule", ref.https_url), ("dmrpp", ref.dmrpp_url)):
-            p = probe(url, head=head)
+        granule = probe(ref.https_url, head=head)
+        dmrpp = probe(ref.dmrpp_url, head=head)
+        if opener is None:
+            reach = "skipped (no Earthdata credentials)"
+        else:
+            try:
+                ds = opener(ref)
+                dims = " ".join(f"{k}={v}" for k, v in sorted(ds.sizes.items()))
+                reach = f"ok ({dims})"
+            except Exception as e:  # a failed open is a finding for the report, not a crash
+                reach = f"failed ({type(e).__name__}: {e})"
+        findings.append(GranuleFindings(ref, granule, dmrpp, reach))
+    return findings
+
+
+def format_report(short_name: str, temporal: tuple[str, str], findings: list[GranuleFindings]) -> list[str]:
+    """Render findings as the lines the demo prints."""
+    lines = [f"collection: {short_name}  temporal: {temporal[0]} .. {temporal[1]}"]
+    if not findings:
+        return lines + ["granules: none found"]
+    for f in findings:
+        lines.append(f"granule {f.ref.name}")
+        for label, p in (("granule", f.granule), ("dmrpp", f.dmrpp)):
             state = f"exists ({p.size} bytes)" if p.exists else f"missing ({p.status})"
             lines.append(f"  {label}: {state}")
-        if opener is None:
-            lines.append("  bytes: skipped (no Earthdata credentials)")
-            continue
-        try:
-            ds = opener(ref)
-            dims = " ".join(f"{k}={v}" for k, v in sorted(ds.sizes.items()))
-            lines.append(f"  bytes: ok ({dims})")
-        except Exception as e:  # a failed open is a finding for the report, not a crash
-            lines.append(f"  bytes: failed ({type(e).__name__}: {e})")
+        lines.append(f"  bytes: {f.bytes}")
     return lines
-
-
-def _all_sidecars_exist(lines: list[str]) -> bool:
-    return not any(ln.startswith("  dmrpp: missing") for ln in lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -185,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--short-name", default=DEFAULT_SHORT_NAME)
     ap.add_argument("--temporal", nargs=2, metavar=("START", "END"), default=list(DEFAULT_TEMPORAL))
     ns = ap.parse_args(argv)
-    lines = report(ns.short_name, (ns.temporal[0], ns.temporal[1]), fetch_json=_fetch_json, head=_head)
-    print("\n".join(lines))
-    return 0 if _all_sidecars_exist(lines) else 1
+    temporal = (ns.temporal[0], ns.temporal[1])
+    findings = report(ns.short_name, temporal, fetch_json=_fetch_json, head=_head)
+    print("\n".join(format_report(ns.short_name, temporal, findings)))
+    return 0 if findings and all(f.dmrpp.exists for f in findings) else 1

@@ -5,6 +5,9 @@ tests missed them.
 
 ## Unreleased
 
+### Demo step 1
+
+#### Added
 - Demo step 1: `virtualizarr_dggs.demo.inputs` —
   `find_granules` (CMR), `probe` (credential-free DMR++ existence),
   `open_virtual` (earthaccess `virtualize`, indirect access), and

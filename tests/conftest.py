@@ -74,5 +74,5 @@ def pytest_collection_modifyitems(config, items):
         return
     skip = pytest.mark.skip(reason="no Earthdata credentials (~/.netrc or EARTHDATA_USERNAME)")
     for item in items:
-        if "network" in item.keywords:
+        if item.get_closest_marker("network"):
             item.add_marker(skip)
