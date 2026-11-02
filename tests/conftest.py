@@ -67,6 +67,38 @@ sids = st.lists(
 ).map(lambda xs: np.array(xs, dtype=np.uint64))
 
 
+SWATH_SHAPE, SWATH_CHUNK = (24, 32), (8, 10)
+
+
+def swath_grid(lat0=30.0, lon0=-120.0, dlat=0.01, dlon=0.01, shape=SWATH_SHAPE):
+    i, j = np.meshgrid(np.arange(shape[0], dtype=float), np.arange(shape[1], dtype=float), indexing="ij")
+    lat = lat0 + dlat * i + 0.2 * dlat * np.sin(j / 10)
+    lon = lon0 + dlon * j + 0.3 * dlon * np.cos(i / 7)
+    return lat, ((lon + 180.0) % 360.0) - 180.0
+
+
+@pytest.fixture
+def native_store(tmp_path):
+    """Committed local icechunk repo with lat/lon/sst written natively; returns (repo, read-only root)."""
+    import icechunk
+    import zarr
+
+    lat, lon = swath_grid()
+    sst = (np.arange(lat.size, dtype=np.int16) % 3000).reshape(lat.shape)
+    sst[:3, :3] = -32768  # a few fill pixels
+    repo = icechunk.Repository.create(icechunk.local_filesystem_storage(str(tmp_path / "repo")))
+    session = repo.writable_session("main")
+    root = zarr.group(store=session.store, overwrite=True)
+    for name, arr in (("lat", lat), ("lon", lon)):
+        z = root.create_array(name, shape=arr.shape, chunks=SWATH_CHUNK, dtype="f8")
+        z[:] = arr
+    z = root.create_array("sea_surface_temperature", shape=sst.shape, chunks=SWATH_CHUNK, dtype="i2",
+                          fill_value=-32768)
+    z[:] = sst
+    session.commit("native swath")
+    return repo, zarr.open_group(repo.readonly_session("main").store, mode="r")
+
+
 def pytest_collection_modifyitems(config, items):
     from virtualizarr_dggs.demo.inputs import has_earthdata_credentials
 
