@@ -48,3 +48,22 @@ def read_chunks(group: zarr.Group, meta: ChunkCoverMeta, mask: np.ndarray,
             full[sl] = arr[sl]
         out[name] = full
     return out
+
+
+def pixels_in_region(lat: np.ndarray, lon: np.ndarray, region: np.ndarray, *, scheme: Scheme,
+                     level: int) -> np.ndarray:
+    """Pixels whose level-`level` footprint cell meets `region`; evaluated once per distinct cell.
+
+    Pass the finer of the pixel-footprint level and the region cover's level so the test is exact.
+    """
+    lat, lon = np.asarray(lat, dtype=np.float64), np.asarray(lon, dtype=np.float64)
+    if lat.shape != lon.shape:
+        raise ConventionError(f"lat and lon shapes differ: {lat.shape} vs {lon.shape}")
+    region = spans.validate(region)
+    out = np.zeros(lat.shape, dtype=bool)
+    valid = np.isfinite(lat) & np.isfinite(lon)
+    if not valid.any() or region.shape[0] == 0:
+        return out
+    cells = scheme.cells(lat[valid], lon[valid], level)
+    out[valid] = spans.intersects_each_distinct(region, scheme.spans(cells))
+    return out

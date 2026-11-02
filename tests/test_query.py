@@ -4,7 +4,7 @@ from zarr.core.sync import sync
 
 from virtualizarr_dggs import query
 from virtualizarr_dggs.convention import ChunkCoverMeta
-from tests.conftest import SWATH_CHUNK, SWATH_SHAPE
+from tests.conftest import SWATH_CHUNK, SWATH_SHAPE, swath_grid
 
 
 def _meta():
@@ -58,3 +58,35 @@ def test_read_chunks_with_empty_mask_touches_no_chunk(native_store):
     _, root = native_store
     out = query.read_chunks(root, _meta(), np.zeros((3, 4), dtype=bool), ("lat",))
     assert np.isnan(out["lat"]).all()
+
+
+def _loop_oracle(stare, lat, lon, region, level):
+    out = np.zeros(lat.shape, dtype=bool)
+    for idx in np.ndindex(lat.shape):
+        if not (np.isfinite(lat[idx]) and np.isfinite(lon[idx])):
+            continue
+        lo, hi = stare.spans(stare.cells(np.array([lat[idx]]), np.array([lon[idx]]), level))[0]
+        out[idx] = any(lo <= r_hi and hi >= r_lo for r_lo, r_hi in region)
+    return out
+
+
+@pytest.mark.parametrize("level", [8, 11])
+def test_pixels_in_region_matches_per_pixel_oracle(stare, level):
+    lat, lon = swath_grid()
+    lat[2, 5] = np.nan
+    lon[7, :] = np.nan
+    ring_lat = np.array([30.05, 30.05, 30.15, 30.15])
+    ring_lon = np.array([-119.95, -119.80, -119.80, -119.95])
+    region = stare.region_cover(ring_lat, ring_lon, 11)
+    got = query.pixels_in_region(lat, lon, region, scheme=stare, level=level)
+    expected = _loop_oracle(stare, lat, lon, region, level)
+    assert got.shape == lat.shape and got.dtype == bool
+    assert expected.any() and not expected.all(), "region must split the swath for the test to bite"
+    np.testing.assert_array_equal(got, expected)
+    assert not got[2, 5] and not got[7].any()
+
+
+def test_pixels_in_region_is_all_false_for_disjoint_region(stare):
+    lat, lon = swath_grid()
+    far = stare.region_cover(np.array([-40.0, -40.0, -39.0, -39.0]), np.array([10.0, 11.0, 11.0, 10.0]), 10)
+    assert not query.pixels_in_region(lat, lon, far, scheme=stare, level=11).any()
