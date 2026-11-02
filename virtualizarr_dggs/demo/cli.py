@@ -111,9 +111,9 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] not in {"inputs", "build", "query", "-h", "--help"}:
         return inputs.main(argv)  # backwards compatible: bare invocation == step-1 report
-    args = p.parse_args(argv)
-    if args.cmd == "inputs":
+    if argv[0] == "inputs":
         return inputs.main(argv[1:])  # inputs.main has its own --short-name/--temporal; forward them
+    args = p.parse_args(argv)
     return args.fn(args)
 
 

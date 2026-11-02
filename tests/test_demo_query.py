@@ -134,6 +134,13 @@ def test_cli_query_exits_one_on_false_negatives(native_store, stare, tmp_path, c
     assert code == 1 and "false negatives:" in capsys.readouterr().out
 
 
+def test_inputs_subcommand_forwards_its_options_to_inputs_main(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli.inputs, "main", lambda argv: seen.append(list(argv)) or 7)
+    assert cli.main(["inputs", "--short-name", "X"]) == 7
+    assert seen == [["--short-name", "X"]]
+
+
 def test_bare_module_invocation_still_runs_inputs_help():
     proc = subprocess.run([sys.executable, "-m", "virtualizarr_dggs.demo", "--help"], capture_output=True, text=True)
     assert proc.returncode == 0 and "inputs" in proc.stdout and "build" in proc.stdout and "query" in proc.stdout
