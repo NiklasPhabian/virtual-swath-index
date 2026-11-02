@@ -11,9 +11,11 @@ dependencies = ["numpy>=2", "zarr>=3.1", "icechunk>=2"]
 
 [project.optional-dependencies]
 test = ["pytest", "hypothesis>=6"]
+demo = ["earthaccess>=0.19", "virtualizarr>=2", "xarray"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["network: hits NASA Earthdata; skipped without credentials"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["virtualizarr_dggs"]
