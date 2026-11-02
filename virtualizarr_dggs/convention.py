@@ -65,6 +65,16 @@ class ChunkCoverMeta:
     def n_chunks(self) -> int:
         return math.prod(self.chunks_per_axis())
 
+    def chunk_slice(self, k: int) -> tuple[slice, ...]:
+        """Slices of C-order chunk `k` over the first two axes; the ragged last chunk is clipped."""
+        grid = self.chunks_per_axis()
+        if not 0 <= k < self.n_chunks():
+            raise IndexError(f"chunk index {k} out of range for {grid}")
+        i, j = divmod(int(k), grid[1])
+        c0, c1 = self.chunk_shape[:2]
+        n0, n1 = self.array_shape[:2]
+        return (slice(i * c0, min((i + 1) * c0, n0)), slice(j * c1, min((j + 1) * c1, n1)))
+
     def to_attrs(self) -> dict:
         return {
             "version": CONVENTION_VERSION,

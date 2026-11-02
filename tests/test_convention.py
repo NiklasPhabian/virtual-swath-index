@@ -124,3 +124,28 @@ def test_from_attrs_refuses_version_0_1():
     assert CONVENTION_VERSION == "0.2"
     with pytest.raises(ConventionError):
         ChunkCoverMeta.from_attrs({**attrs, "version": "0.1"})
+
+
+def _meta_small(array_shape, chunk_shape):
+    from virtualizarr_dggs.convention import ChunkCoverMeta
+    return ChunkCoverMeta(scheme="stare", array_shape=array_shape, chunk_shape=chunk_shape,
+                          geolocation={"lat": "lat", "lon": "lon"},
+                          cover={"strategy": "hull", "level": 8, "dilation_level": 11}, arrays=("x",))
+
+
+def test_chunk_slice_enumerates_c_order_and_clips_ragged_edges():
+    m = _meta_small((5, 7), (2, 3))
+    assert m.chunks_per_axis() == (3, 3)
+    assert m.chunk_slice(0) == (slice(0, 2), slice(0, 3))
+    assert m.chunk_slice(1) == (slice(0, 2), slice(3, 6))
+    assert m.chunk_slice(2) == (slice(0, 2), slice(6, 7))
+    assert m.chunk_slice(3) == (slice(2, 4), slice(0, 3))
+    assert m.chunk_slice(8) == (slice(4, 5), slice(6, 7))
+
+
+def test_chunk_slice_rejects_out_of_range_index():
+    m = _meta_small((5, 7), (2, 3))
+    with pytest.raises(IndexError):
+        m.chunk_slice(9)
+    with pytest.raises(IndexError):
+        m.chunk_slice(-1)

@@ -47,15 +47,13 @@ def build(lat: np.ndarray, lon: np.ndarray, chunk_shape: Sequence[int], *, schem
         cover={"strategy": "hull", "level": int(level), "dilation_level": int(dilation_level)},
         arrays=tuple(arrays),
     )
-    c0, c1 = meta.chunk_shape
     per_chunk = []
-    for i in range(meta.chunks_per_axis()[0]):
-        for j in range(meta.chunks_per_axis()[1]):
-            sl = (slice(i * c0, (i + 1) * c0), slice(j * c1, (j + 1) * c1))
-            pts = chunk_samples(lat[sl], lon[sl])
-            if pts is None:
-                per_chunk.append(spans.EMPTY)
-                continue
-            ring_lat, ring_lon = hull.to_latlon(hull.dilated_hull_ring(pts, delta))
-            per_chunk.append(scheme.region_cover(ring_lat, ring_lon, level))
+    for k in range(meta.n_chunks()):
+        sl = meta.chunk_slice(k)
+        pts = chunk_samples(lat[sl], lon[sl])
+        if pts is None:
+            per_chunk.append(spans.EMPTY)
+            continue
+        ring_lat, ring_lon = hull.to_latlon(hull.dilated_hull_ring(pts, delta))
+        per_chunk.append(scheme.region_cover(ring_lat, ring_lon, level))
     return ChunkCovers.from_chunk_spans(meta, per_chunk)
