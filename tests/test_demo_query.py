@@ -1,0 +1,90 @@
+import numpy as np
+import pytest
+import zarr
+
+from virtualizarr_dggs import query as q
+from virtualizarr_dggs.covers import ChunkCovers
+from virtualizarr_dggs.demo import query as demo_query
+from virtualizarr_dggs.demo import store as demo_store
+
+ARR = "sea_surface_temperature"
+# A corner ring, not the swath's centre: native_store's domain (~0.24 x 0.31 deg) is small enough that a
+# centred ring falls inside a single region-level-10/11 cell and matches every chunk; a corner ring leaves
+# the far chunks out of the region cells, giving the partial selection the assertions below require.
+RING_LAT = np.array([30.00, 30.00, 30.02, 30.02])
+RING_LON = np.array([-120.0, -119.98, -119.98, -120.0])
+
+
+@pytest.fixture
+def covered_root(native_store, stare):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    # level=8/dilation_level=11 (used elsewhere for this fixture) dilates each chunk hull by ~half a
+    # degree, bigger than the whole swath, so every chunk cover matches any region regardless of level;
+    # a finer build level and lighter dilation are needed for the partial-selection assertions below.
+    demo_store.add_covers(root, scheme=stare, level=12, dilation_level=14, arrays=(ARR,))
+    session.commit("covers")
+    return repo, zarr.open_group(repo.readonly_session("main").store, mode="r")
+
+
+# (12, 10): nested STARE cells make the post-filter level choice
+# observationally *irrelevant* whenever pixel_level >= region_level (a pixel's finer-level cell always
+# has a unique region_level ancestor, so testing at pixel_level or at region_level agrees exactly) --
+# confirmed by sweeping many ring placements with no divergence. The max/min choice only matters when
+# pixel_level < region_level (a coarser pixel footprint can spuriously straddle a finer region cell), so
+# this ordering is needed to make the `min` mutation in Step 5 observably wrong.
+@pytest.mark.parametrize(("region_level", "pixel_level"), [(11, 11), (12, 10)])
+def test_run_query_has_no_false_negatives_and_consistent_counts(covered_root, stare, region_level, pixel_level):
+    _, root = covered_root
+    rep = demo_query.run_query(root, ARR, RING_LAT, RING_LON, scheme=stare, region_level=region_level,
+                               pixel_level=pixel_level)
+    assert rep.false_negatives == 0
+    assert 0 < rep.n_chunks_selected < rep.n_chunks_total == 12
+    covers = ChunkCovers.open(root, ARR)
+    region = stare.region_cover(RING_LAT, RING_LON, region_level)
+    mask = covers.intersecting(region, stare)
+    assert rep.n_chunks_selected == int(mask.sum())
+    lat_all, lon_all = root["lat"][:], root["lon"][:]
+    expected_kept = q.pixels_in_region(lat_all, lon_all, region, scheme=stare, level=max(region_level, pixel_level))
+    assert rep.pixels_kept == int(expected_kept.sum())
+    assert rep.bytes_fetched == q.fetched_bytes(root[ARR], mask) > 0
+    assert 0 < rep.pixels_kept <= rep.pixels_fetched
+    assert rep.bytes_kept == rep.pixels_kept * root[ARR].dtype.itemsize
+    assert rep.overfetch == rep.bytes_fetched / rep.bytes_kept >= 1.0
+    assert rep.query_seconds >= 0.0
+
+
+def test_run_query_reports_false_negatives_when_covers_are_broken(native_store, stare):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    covers, _ = demo_store.add_covers(root, scheme=stare, level=8, dilation_level=11, arrays=(ARR,))
+    # Replace every chunk's cover with a span that cannot meet the region: keep CSR row-pointer shape,
+    # poison values. The poisoned spans stay sorted/disjoint/non-adjacent (stride 4, width 1) so
+    # `ChunkCovers.open` validation passes, but a single level-8 region trixel can never land on them.
+    g = root["dggs_chunk_covers/g0"]
+    poisoned = np.repeat(np.array([[1, 1]], dtype=np.uint64), covers.ranges.shape[0], axis=0) \
+        + np.arange(covers.ranges.shape[0], dtype=np.uint64)[:, None] * np.uint64(4)
+    g["ranges"][:] = poisoned
+    # `extent`/`block_extents` must equal the coalesced union of the (now disjoint, non-merging)
+    # poisoned ranges, which has as many rows as `ranges` itself -- a different row count than the
+    # original (coalesced) extent, so this needs `create_array(..., overwrite=True)` rather than `[:] =`.
+    coalesced = poisoned  # already sorted/disjoint/non-adjacent: coalescing changes nothing
+    for name in ("extent", "block_extents"):
+        z = g.create_array(name, shape=coalesced.shape, chunks=coalesced.shape, dtype=np.uint64, overwrite=True)
+        z[:] = coalesced
+    g["block_extent_offsets"][:] = np.array([0, coalesced.shape[0]], dtype=np.int64)
+    session.commit("broken covers")
+    ro = zarr.open_group(repo.readonly_session("main").store, mode="r")
+    rep = demo_query.run_query(ro, ARR, RING_LAT, RING_LON, scheme=stare, region_level=11, pixel_level=11)
+    assert rep.false_negatives > 0
+    assert rep.n_chunks_selected == 0 and rep.bytes_fetched == 0 and rep.overfetch == float("inf")
+
+
+def test_format_query_report_mentions_every_number():
+    rep = demo_query.QueryReport(n_chunks_total=12, n_chunks_selected=3, bytes_fetched=600, bytes_kept=200,
+                                 pixels_fetched=300, pixels_kept=100, false_negatives=0, query_seconds=0.5)
+    text = "\n".join(demo_query.format_query_report(rep))
+    for token in ("3/12", "600", "200", "3.00", "100", "300", "false negatives: 0"):
+        assert token in text, token
