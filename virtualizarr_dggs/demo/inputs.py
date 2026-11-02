@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import xarray as xr
 
 CMR_GRANULES = "https://cmr.earthdata.nasa.gov/search/granules.umm_json"
 DEFAULT_SHORT_NAME = "MODIS_A-JPL-L2P-v2019.0"
@@ -100,3 +106,34 @@ class Probe:
 def probe(url: str, *, head: Callable[[str], tuple[int, int | None]] = _head) -> Probe:
     status, size = head(url)
     return Probe(url=url, status=status, size=size)
+
+
+EDL_HOST = "urs.earthdata.nasa.gov"
+
+
+class CredentialsError(RuntimeError):
+    """Earthdata Login did not succeed; the message names where credentials are read from."""
+
+
+def has_earthdata_credentials() -> bool:
+    if os.environ.get("EARTHDATA_USERNAME"):
+        return True
+    netrc = Path(os.environ.get("NETRC") or Path.home() / ".netrc")
+    try:
+        return EDL_HOST in netrc.read_text()
+    except OSError:
+        return False
+
+
+def open_virtual(ref: GranuleRef) -> xr.Dataset:
+    """Open the granule's DMR++ as a virtual dataset over authenticated HTTPS (works off-AWS)."""
+    import earthaccess
+
+    auth = earthaccess.login()
+    if not getattr(auth, "authenticated", False):
+        raise CredentialsError(
+            "Earthdata Login failed. Provide credentials in ~/.netrc "
+            f"(machine {EDL_HOST}) or EARTHDATA_USERNAME/EARTHDATA_PASSWORD."
+        )
+    granules = earthaccess.search_data(short_name=ref.short_name, granule_name=ref.name)
+    return earthaccess.virtualize(granules, access="indirect", parser="DMRPPParser")

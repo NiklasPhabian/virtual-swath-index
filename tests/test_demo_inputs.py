@@ -127,3 +127,78 @@ def test_default_head_issues_a_head_request_and_reads_content_length(monkeypatch
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     assert inputs._head("https://example.invalid/x.nc") == (200, 21581098)
     assert seen["method"] == "HEAD"
+
+
+def test_has_earthdata_credentials_reads_env_or_netrc(monkeypatch, tmp_path):
+    monkeypatch.delenv("EARTHDATA_USERNAME", raising=False)
+    monkeypatch.setenv("NETRC", str(tmp_path / "absent"))
+    assert inputs.has_earthdata_credentials() is False
+
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine urs.earthdata.nasa.gov login u password p\n")
+    monkeypatch.setenv("NETRC", str(netrc))
+    assert inputs.has_earthdata_credentials() is True
+
+    monkeypatch.setenv("NETRC", str(tmp_path / "absent"))
+    monkeypatch.setenv("EARTHDATA_USERNAME", "u")
+    assert inputs.has_earthdata_credentials() is True
+
+
+def test_open_virtual_raises_credentials_error_when_login_fails(monkeypatch, umm):
+    import sys
+    import types
+
+    class Auth:
+        authenticated = False
+
+    fake = types.ModuleType("earthaccess")
+    fake.login = lambda *a, **k: Auth()
+    monkeypatch.setitem(sys.modules, "earthaccess", fake)
+    with pytest.raises(inputs.CredentialsError, match="EARTHDATA_USERNAME"):
+        inputs.open_virtual(inputs.GranuleRef.from_umm(umm))
+
+
+def test_open_virtual_searches_by_name_and_virtualizes_indirect(monkeypatch, umm):
+    import sys
+    import types
+
+    class Auth:
+        authenticated = True
+
+    calls = {}
+    fake = types.ModuleType("earthaccess")
+    fake.login = lambda *a, **k: Auth()
+
+    def search_data(**kw):
+        calls["search"] = kw
+        return ["granule"]
+
+    def virtualize(granules, **kw):
+        calls["virtualize"] = (granules, kw)
+        return "dataset"
+
+    fake.search_data = search_data
+    fake.virtualize = virtualize
+    monkeypatch.setitem(sys.modules, "earthaccess", fake)
+
+    ref = inputs.GranuleRef.from_umm(umm)
+    assert inputs.open_virtual(ref) == "dataset"
+    assert calls["search"] == {"short_name": ref.short_name, "granule_name": ref.name}
+    granules, kw = calls["virtualize"]
+    assert granules == ["granule"]
+    assert kw["access"] == "indirect"
+    assert kw["parser"] == "DMRPPParser"
+
+
+@pytest.mark.network
+def test_modis_a_l2p_sidecar_opens_as_virtual_dataset_with_swath_geolocation():
+    refs = inputs.find_granules(
+        inputs.DEFAULT_SHORT_NAME, ("2024-06-15T00:00:00Z", "2024-06-15T00:01:00Z"), limit=1
+    )
+    assert refs and refs[0].name == NAME
+    assert inputs.probe(refs[0].dmrpp_url).exists
+    ds = inputs.open_virtual(refs[0])
+    assert set(ds.dims) >= {"ni", "nj"}
+    for v in ("lat", "lon", "sea_surface_temperature"):
+        assert v in ds.variables
+        assert ds[v].shape[-2:] == (ds.sizes["nj"], ds.sizes["ni"])

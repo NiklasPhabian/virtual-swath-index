@@ -65,3 +65,14 @@ sids = st.lists(
     min_size=1,
     max_size=40,
 ).map(lambda xs: np.array(xs, dtype=np.uint64))
+
+
+def pytest_collection_modifyitems(config, items):
+    from virtualizarr_dggs.demo.inputs import has_earthdata_credentials
+
+    if has_earthdata_credentials():
+        return
+    skip = pytest.mark.skip(reason="no Earthdata credentials (~/.netrc or EARTHDATA_USERNAME)")
+    for item in items:
+        if "network" in item.keywords:
+            item.add_marker(skip)
