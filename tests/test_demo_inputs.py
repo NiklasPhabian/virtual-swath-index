@@ -69,3 +69,61 @@ def test_find_granules_builds_cmr_query_and_returns_refs(cmr_page):
     assert "short_name=MODIS_A-JPL-L2P-v2019.0" in seen[0]
     assert "temporal=2024-06-15T00%3A00%3A00Z%2C2024-06-15T00%3A01%3A00Z" in seen[0]
     assert "page_size=3" in seen[0]
+
+
+def test_probe_reports_existing_object_with_size(umm):
+    ref = inputs.GranuleRef.from_umm(umm)
+    calls = []
+
+    def fake_head(url):
+        calls.append(url)
+        return 200, 37339
+
+    p = inputs.probe(ref.dmrpp_url, head=fake_head)
+    assert calls == [HTTPS + ".dmrpp"]
+    assert p.exists is True
+    assert p.size == 37339
+    assert p.status == 200
+
+
+def test_probe_reports_missing_object_as_404_without_raising():
+    p = inputs.probe("https://example.invalid/x.nc.nope", head=lambda url: (404, None))
+    assert p.exists is False
+    assert p.status == 404
+    assert p.size is None
+
+
+def test_default_head_turns_http_error_into_status(monkeypatch):
+    import io
+    import urllib.error
+    import urllib.request
+
+    def boom(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO())
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    assert inputs._head("https://example.invalid/missing") == (404, None)
+
+
+def test_default_head_issues_a_head_request_and_reads_content_length(monkeypatch):
+    import urllib.request
+
+    class Resp:
+        status = 200
+        headers = {"Content-Length": "21581098"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    seen = {}
+
+    def fake_urlopen(req, timeout):
+        seen["method"] = req.get_method()
+        return Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert inputs._head("https://example.invalid/x.nc") == (200, 21581098)
+    assert seen["method"] == "HEAD"

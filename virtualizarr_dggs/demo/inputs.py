@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -70,3 +71,32 @@ def find_granules(
     )
     page = fetch_json(f"{CMR_GRANULES}?{query}")
     return [GranuleRef.from_umm(item["umm"]) for item in page.get("items", [])]
+
+
+def _head(url: str) -> tuple[int, int | None]:
+    """HEAD with redirects followed; 4xx/5xx become a status, not an exception."""
+    req = urllib.request.Request(url, method="HEAD")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            length = resp.headers.get("Content-Length")
+            return resp.status, int(length) if length is not None else None
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+@dataclass(frozen=True)
+class Probe:
+    """Result of an unauthenticated HEAD; Cumulus permits HEAD without login, GET not."""
+
+    url: str
+    status: int
+    size: int | None
+
+    @property
+    def exists(self) -> bool:
+        return self.status == 200
+
+
+def probe(url: str, *, head: Callable[[str], tuple[int, int | None]] = _head) -> Probe:
+    status, size = head(url)
+    return Probe(url=url, status=status, size=size)
