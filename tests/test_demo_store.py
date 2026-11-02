@@ -1,0 +1,74 @@
+import numpy as np
+import pytest
+import zarr
+from zarr.core.sync import sync
+
+from virtualizarr_dggs.covers import ChunkCovers
+from virtualizarr_dggs.demo import store as demo_store
+
+ARR = "sea_surface_temperature"
+
+
+def test_add_covers_writes_openable_covers_and_reports_sizes(native_store, stare):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    covers, rep = demo_store.add_covers(root, scheme=stare, level=8, dilation_level=11, arrays=(ARR,))
+    session.commit("covers")
+    ro = zarr.open_group(repo.readonly_session("main").store, mode="r")
+    again = ChunkCovers.open(ro, ARR)
+    np.testing.assert_array_equal(again.ranges, covers.ranges)
+    np.testing.assert_array_equal(again.offsets, covers.offsets)
+    assert rep.n_chunks == 12 == covers.meta.n_chunks()
+    assert rep.n_intervals == covers.ranges.shape[0] > 0
+    assert rep.max_intervals == max(covers.chunk(k).shape[0] for k in range(12))
+    arr = ro[ARR]
+    keys = [f"{ARR}/c/{i}/{j}" for i in range(3) for j in range(4)]
+    assert rep.manifest_bytes == sum(sync(arr.store.getsize(k)) for k in keys) > 0
+    assert rep.build_seconds >= 0.0
+
+
+def test_add_covers_rejects_arrays_with_different_chunking(native_store, stare):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    root.create_array("odd", shape=(24, 32), chunks=(4, 4), dtype="i2")
+    with pytest.raises(ValueError, match="chunk"):
+        demo_store.add_covers(root, scheme=stare, level=8, dilation_level=11, arrays=(ARR, "odd"))
+
+
+def test_add_covers_requires_2d_geolocation(native_store, stare):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    root.create_array("lat1", shape=(24,), chunks=(8,), dtype="f8")
+    with pytest.raises(ValueError, match="2-D"):
+        demo_store.add_covers(root, scheme=stare, level=8, dilation_level=11, arrays=(ARR,),
+                              geolocation=("lat1", "lon"))
+
+
+def test_create_repo_registers_header_less_podaac_container(tmp_path):
+    repo = demo_store.create_repo(tmp_path / "r")
+    cont = repo.config.get_virtual_chunk_container(demo_store.PODAAC_HTTPS)
+    assert cont is not None
+    assert "Authorization" not in repr(cont)
+
+
+def test_open_repo_with_token_never_persists_it(tmp_path):
+    demo_store.create_repo(tmp_path / "r")
+    repo = demo_store.open_repo(tmp_path / "r", token="SECRET-TOKEN")
+    # icechunk redacts header *values* in repr/attribute access everywhere (by design), so the
+    # literal token is never observable from Python even in memory; assert the header *key* is
+    # present instead -- that's the strongest in-memory signal available for "token is wired in".
+    assert "Authorization" in repr(repo.config.get_virtual_chunk_container(demo_store.PODAAC_HTTPS))
+    on_disk = b"".join(p.read_bytes() for p in (tmp_path / "r").rglob("*") if p.is_file())
+    assert b"SECRET-TOKEN" not in on_disk
+    reopened = demo_store.open_repo(tmp_path / "r")
+    assert "Authorization" not in repr(reopened.config.get_virtual_chunk_container(demo_store.PODAAC_HTTPS))
+
+
+def test_open_repo_with_token_refuses_repo_without_container(tmp_path):
+    import icechunk
+    icechunk.Repository.create(icechunk.local_filesystem_storage(str(tmp_path / "plain")))
+    with pytest.raises(ValueError, match="container"):
+        demo_store.open_repo(tmp_path / "plain", token="x")
