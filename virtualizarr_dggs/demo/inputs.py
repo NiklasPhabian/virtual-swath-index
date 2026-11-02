@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import posixpath
@@ -137,3 +138,53 @@ def open_virtual(ref: GranuleRef) -> xr.Dataset:
         )
     granules = earthaccess.search_data(short_name=ref.short_name, granule_name=ref.name)
     return earthaccess.virtualize(granules, access="indirect", parser="DMRPPParser")
+
+
+DEFAULT_TEMPORAL = ("2024-06-15T00:00:00Z", "2024-06-15T00:01:00Z")
+
+
+def report(
+    short_name: str,
+    temporal: tuple[str, str],
+    *,
+    fetch_json: Callable[[str], Mapping] = _fetch_json,
+    head: Callable[[str], tuple[int, int | None]] = _head,
+    open_fn: Callable[[GranuleRef], object] | None = None,
+) -> list[str]:
+    """Findings lines for spec §5.1; absence of a sidecar or of credentials is a finding, not an error."""
+    lines = [f"collection: {short_name}  temporal: {temporal[0]} .. {temporal[1]}"]
+    refs = find_granules(short_name, temporal, fetch_json=fetch_json)
+    if not refs:
+        return lines + ["granules: none found"]
+    creds = has_earthdata_credentials()
+    opener = open_fn or (open_virtual if creds else None)
+    for ref in refs:
+        lines.append(f"granule {ref.name}")
+        for label, url in (("granule", ref.https_url), ("dmrpp", ref.dmrpp_url)):
+            p = probe(url, head=head)
+            state = f"exists ({p.size} bytes)" if p.exists else f"missing ({p.status})"
+            lines.append(f"  {label}: {state}")
+        if opener is None:
+            lines.append("  bytes: skipped (no Earthdata credentials)")
+            continue
+        try:
+            ds = opener(ref)
+            dims = " ".join(f"{k}={v}" for k, v in sorted(ds.sizes.items()))
+            lines.append(f"  bytes: ok ({dims})")
+        except Exception as e:  # a failed open is a finding for the report, not a crash
+            lines.append(f"  bytes: failed ({type(e).__name__}: {e})")
+    return lines
+
+
+def _all_sidecars_exist(lines: list[str]) -> bool:
+    return not any(ln.startswith("  dmrpp: missing") for ln in lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m virtualizarr_dggs.demo")
+    ap.add_argument("--short-name", default=DEFAULT_SHORT_NAME)
+    ap.add_argument("--temporal", nargs=2, metavar=("START", "END"), default=list(DEFAULT_TEMPORAL))
+    ns = ap.parse_args(argv)
+    lines = report(ns.short_name, (ns.temporal[0], ns.temporal[1]), fetch_json=_fetch_json, head=_head)
+    print("\n".join(lines))
+    return 0 if _all_sidecars_exist(lines) else 1

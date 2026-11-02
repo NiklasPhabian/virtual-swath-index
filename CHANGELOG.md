@@ -5,6 +5,13 @@ tests missed them.
 
 ## Unreleased
 
+- Demo step 1: `virtualizarr_dggs.demo.inputs` —
+  `find_granules` (CMR), `probe` (credential-free DMR++ existence),
+  `open_virtual` (earthaccess `virtualize`, indirect access), and
+  `python -m virtualizarr_dggs.demo`. Finding: the MODIS_A-JPL-L2P-v2019.0
+  sidecar exists in the protected bucket but is not listed in CMR; bytes
+  require URS. Spec §5.1.
+
 ### Increment 2
 
 #### Added

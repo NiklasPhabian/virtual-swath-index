@@ -51,3 +51,16 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[test]" maturin
 VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release -m ../RustSTARE/crates/stare-py/Cargo.toml
 .venv/bin/pytest -q
 ```
+
+## Demo: verify MODIS-Aqua L2P inputs
+
+```bash
+.venv/bin/pip install -e ".[demo]"
+.venv/bin/python -m virtualizarr_dggs.demo            # CMR + HEAD, no login needed
+```
+
+The DMR++ sidecar is not advertised in CMR; the tool derives
+`<data URL>.dmrpp` and probes it with an unauthenticated `HEAD`. Reading
+bytes (`open_virtual`) needs an Earthdata Login in `~/.netrc`
+(`machine urs.earthdata.nasa.gov`) or `EARTHDATA_USERNAME`/
+`EARTHDATA_PASSWORD`; with credentials present the `network` test runs too.

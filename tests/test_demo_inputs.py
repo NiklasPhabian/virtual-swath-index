@@ -202,3 +202,47 @@ def test_modis_a_l2p_sidecar_opens_as_virtual_dataset_with_swath_geolocation():
     for v in ("lat", "lon", "sea_surface_temperature"):
         assert v in ds.variables
         assert ds[v].shape[-2:] == (ds.sizes["nj"], ds.sizes["ni"])
+
+
+def test_report_lists_granule_sidecar_and_byte_reach_status(cmr_page, monkeypatch):
+    monkeypatch.delenv("EARTHDATA_USERNAME", raising=False)
+    monkeypatch.setenv("NETRC", "/nonexistent")
+    heads = {HTTPS + ".dmrpp": (200, 37339), HTTPS: (200, 21581098)}
+    lines = inputs.report(
+        "MODIS_A-JPL-L2P-v2019.0",
+        ("2024-06-15T00:00:00Z", "2024-06-15T00:01:00Z"),
+        fetch_json=lambda url: cmr_page,
+        head=lambda url: heads[url],
+    )
+    text = "\n".join(lines)
+    assert NAME in text
+    assert "dmrpp: exists (37339 bytes)" in text
+    assert "granule: exists (21581098 bytes)" in text
+    assert "bytes: skipped (no Earthdata credentials)" in text
+
+
+def test_report_marks_missing_sidecar_and_main_exits_nonzero(cmr_page, monkeypatch, capsys):
+    monkeypatch.delenv("EARTHDATA_USERNAME", raising=False)
+    monkeypatch.setenv("NETRC", "/nonexistent")
+    monkeypatch.setattr(inputs, "_fetch_json", lambda url: cmr_page)
+    monkeypatch.setattr(inputs, "_head", lambda url: (404, None))
+    rc = inputs.main(["--temporal", "2024-06-15T00:00:00Z", "2024-06-15T00:01:00Z"])
+    out = capsys.readouterr().out
+    assert "dmrpp: missing (404)" in out
+    assert rc == 1
+
+
+def test_report_uses_open_fn_when_credentials_present(cmr_page, monkeypatch):
+    monkeypatch.setenv("EARTHDATA_USERNAME", "u")
+
+    class DS:
+        sizes = {"nj": 2030, "ni": 1354}
+
+    lines = inputs.report(
+        "MODIS_A-JPL-L2P-v2019.0",
+        ("2024-06-15T00:00:00Z", "2024-06-15T00:01:00Z"),
+        fetch_json=lambda url: cmr_page,
+        head=lambda url: (200, 1),
+        open_fn=lambda ref: DS(),
+    )
+    assert any("bytes: ok" in ln and "nj=2030" in ln and "ni=1354" in ln for ln in lines)
