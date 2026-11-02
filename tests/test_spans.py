@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from tests.conftest import any_spans, dense_spans, sids
 from virtualizarr_dggs import spans
@@ -184,3 +185,39 @@ def test_contains_iff_query_positions_are_members_of_one_interval(raw_cover, que
         bool(member[lo:hi + 1].all()) and interval[lo] == interval[hi] for lo, hi in query.tolist()
     ]
     assert spans.contains(cover, query).tolist() == expected
+
+
+def _u(pairs):
+    return np.array(pairs, dtype=np.uint64).reshape(-1, 2)
+
+
+def _loop_intersects(cover, query):
+    return np.array([any(lo <= hi_r and hi >= lo_r for lo_r, hi_r in cover) for lo, hi in query], dtype=bool)
+
+
+def test_intersects_each_touching_endpoints_and_containing_span():
+    cover = _u([(10, 20), (30, 40)])
+    query = _u([(0, 9), (0, 10), (20, 25), (21, 29), (5, 50), (35, 36), (41, 60)])
+    assert spans.intersects_each(cover, query).tolist() == [False, True, True, False, True, True, False]
+    assert spans.intersects_each_distinct(cover, query).tolist() == [False, True, True, False, True, True, False]
+
+
+def test_intersects_each_empty_operands():
+    assert spans.intersects_each(spans.EMPTY, _u([(1, 2)])).tolist() == [False]
+    assert spans.intersects_each(_u([(1, 2)]), spans.EMPTY).shape == (0,)
+    assert spans.intersects_each_distinct(spans.EMPTY, _u([(1, 2)])).tolist() == [False]
+
+
+def test_intersects_each_distinct_evaluates_duplicate_rows_consistently():
+    cover = _u([(10, 20), (30, 40)])
+    query = _u([(12, 12), (12, 12), (0, 1)])
+    assert spans.intersects_each_distinct(cover, query).tolist() == [True, True, False]
+
+
+@given(any_spans, st.lists(st.tuples(st.integers(0, 200), st.integers(0, 40)), min_size=1, max_size=30))
+def test_intersects_each_matches_loop_oracle(raw_cover, raw_query):
+    cover = spans.coalesce(raw_cover)
+    query = _u([(lo, lo + w) for lo, w in raw_query])
+    expected = _loop_intersects(cover, query)
+    np.testing.assert_array_equal(spans.intersects_each(cover, query), expected)
+    np.testing.assert_array_equal(spans.intersects_each_distinct(cover, query), expected)

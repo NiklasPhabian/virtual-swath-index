@@ -99,3 +99,29 @@ def contains_distinct(cover: np.ndarray, query: np.ndarray) -> np.ndarray:
     distinct, inverse = np.unique(q[in_extent], axis=0, return_inverse=True)
     out[in_extent] = contains(cover, distinct)[inverse.ravel()]
     return out
+
+
+def intersects_each(cover: np.ndarray, query: np.ndarray) -> np.ndarray:
+    """Per query row, whether it meets any interval of `cover` (the row-wise form of `intersects`)."""
+    cover, q = validate(cover), _check_query(query)
+    out = np.zeros(q.shape[0], dtype=bool)
+    if cover.shape[0] == 0 or q.shape[0] == 0:
+        return out
+    j = np.searchsorted(cover[:, 0], q[:, 1], side="right") - 1
+    ok = j >= 0
+    out[ok] = cover[j[ok], 1] >= q[ok, 0]
+    return out
+
+
+def intersects_each_distinct(cover: np.ndarray, query: np.ndarray) -> np.ndarray:
+    """`intersects_each`, evaluated once per distinct query row (STAREPandas speedy_subset)."""
+    cover, q = validate(cover), _check_query(query)
+    out = np.zeros(q.shape[0], dtype=bool)
+    if cover.shape[0] == 0 or q.shape[0] == 0:
+        return out
+    in_extent = (q[:, 1] >= cover[0, 0]) & (q[:, 0] <= cover[-1, 1])
+    if not np.any(in_extent):
+        return out
+    distinct, inverse = np.unique(q[in_extent], axis=0, return_inverse=True)
+    out[in_extent] = intersects_each(cover, distinct)[inverse.ravel()]
+    return out
