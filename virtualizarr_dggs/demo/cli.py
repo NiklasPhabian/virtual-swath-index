@@ -10,7 +10,7 @@ import zarr
 
 from . import inputs
 from .query import format_query_report, run_query
-from .store import build_store, open_repo
+from .store import build_store, declares_podaac_container, open_repo
 
 SHORT_NAME = "MODIS_A-JPL-L2P-v2019.0"
 ARRAY = "sea_surface_temperature"
@@ -75,7 +75,9 @@ def _build(args) -> int:
 
 
 def _query(args) -> int:
-    repo = open_repo(args.repo, token=edl_token())
+    repo = open_repo(args.repo)
+    if declares_podaac_container(repo):  # only virtual repos need (and may trigger a login for) a token
+        repo = open_repo(args.repo, token=edl_token())
     root = zarr.open_group(repo.readonly_session("main").store, mode="r")
     if args.region:
         rlat, rlon = args.region

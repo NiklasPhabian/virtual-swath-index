@@ -136,7 +136,14 @@ def test_default_region_is_a_box_around_the_central_valid_pixel():
 # test_demo_query.py's covered_root case: that fixture's build (level=12, dilation_level=14) and the
 # centred ring would select every chunk, so a passing-but-vacuous CLI test
 # needs the same non-trivial ring and levels.
-def test_cli_query_runs_against_a_local_store_and_exits_zero(covered_root, tmp_path, capsys):
+def _forbid_token(monkeypatch):
+    def refuse():
+        raise AssertionError("edl_token must not be called for a store without container")
+    monkeypatch.setattr(cli, "edl_token", refuse)
+
+
+def test_cli_query_runs_against_a_local_store_and_exits_zero(covered_root, tmp_path, capsys, monkeypatch):
+    _forbid_token(monkeypatch)
     region = ",".join(f"{lat},{lon}" for lat, lon in zip(RING_LAT.tolist(), RING_LON.tolist(), strict=True))
     code = cli.main(["query", "--repo", str(tmp_path / "repo"), "--region", region,
                      "--region-level", "11", "--pixel-level", "11"])
@@ -144,13 +151,31 @@ def test_cli_query_runs_against_a_local_store_and_exits_zero(covered_root, tmp_p
     assert code == 0 and "false negatives: 0" in out and "over-fetch:" in out
 
 
-def test_cli_query_exits_one_on_false_negatives(native_store, stare, tmp_path, capsys):
+def test_cli_query_exits_one_on_false_negatives(native_store, stare, tmp_path, capsys, monkeypatch):
+    _forbid_token(monkeypatch)
     repo, _ = native_store
     _poison_covers(repo, stare)
     region = ",".join(f"{lat},{lon}" for lat, lon in zip(RING_LAT.tolist(), RING_LON.tolist(), strict=True))
     code = cli.main(["query", "--repo", str(tmp_path / "repo"), "--region", region,
                      "--region-level", "11", "--pixel-level", "11"])
     assert code == 1 and "false negatives:" in capsys.readouterr().out
+
+
+def test_cli_query_passes_the_token_when_the_repo_declares_the_podaac_container(tmp_path, monkeypatch):
+    demo_store.create_repo(tmp_path / "r")
+    monkeypatch.setattr(cli, "edl_token", lambda: "SENTINEL")
+    tokens = []
+
+    def spy(path, *, token=None):
+        tokens.append(token)
+        if token is not None:
+            raise RuntimeError("stop after token open")
+        return demo_store.open_repo(path)
+
+    monkeypatch.setattr(cli, "open_repo", spy)
+    with pytest.raises(RuntimeError, match="stop after token open"):
+        cli.main(["query", "--repo", str(tmp_path / "r")])
+    assert tokens == [None, "SENTINEL"]
 
 
 def test_inputs_subcommand_forwards_its_options_to_inputs_main(monkeypatch):

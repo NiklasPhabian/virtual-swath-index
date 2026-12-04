@@ -36,10 +36,14 @@ def create_repo(path: str | Path) -> icechunk.Repository:
                                       authorize_virtual_chunk_access={PODAAC_HTTPS: icechunk.credentials.HttpAccess})
 
 
+def declares_podaac_container(repo: icechunk.Repository) -> bool:
+    return repo.config.get_virtual_chunk_container(PODAAC_HTTPS) is not None
+
+
 def open_repo(path: str | Path, *, token: str | None = None) -> icechunk.Repository:
     """Open with the URS bearer token in an open-time config only; nothing here calls save_config."""
     plain = icechunk.Repository.open(_storage(path))
-    if plain.config.get_virtual_chunk_container(PODAAC_HTTPS) is None:
+    if not declares_podaac_container(plain):
         if token is not None:
             raise ValueError(f"repo at {path} has no virtual chunk container for {PODAAC_HTTPS}")
         return plain

@@ -29,6 +29,13 @@ tests missed them.
   fixtures' pseudo-random int16 data barely compresses, so stored ~ decoded.
   Guard: `test_overfetch_is_at_least_one_for_highly_compressible_data`.
 
+- `demo query` called `edl_token()` unconditionally, so the offline CLI tests
+  attempted a login (network, and failures on credentialed machines). It now
+  opens the repo without a token and requests one only when the repo declares
+  the PO.DAAC virtual-chunk container; the CLI tests stub `edl_token` to raise.
+  Found by the final review; missed because the tests only ran on machines
+  without credentials, where `edl_token()` returns `None` before any network.
+
 #### Notes
 - Post-filter level is `max(pixel_level, region_level)` (the finer level);
   `min` would make the test a superset. The
