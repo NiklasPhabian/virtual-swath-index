@@ -11,7 +11,7 @@ import zarr
 from ..query import read_geolocation
 from . import inputs
 from .query import format_query_report, run_query
-from .store import build_store, declares_podaac_container, open_repo
+from .store import build_collection_store, build_store, declares_podaac_container, open_repo
 
 SHORT_NAME = "MODIS_A-JPL-L2P-v2019.0"
 ARRAY = "sea_surface_temperature"
@@ -75,6 +75,27 @@ def _build(args) -> int:
     return 0
 
 
+def _collection_build(args) -> int:
+    try:
+        refs = inputs.find_demo_collection()
+    except LookupError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    report = build_collection_store(
+        args.repo,
+        refs,
+        open_fn=inputs.open_virtual,
+        token=edl_token(),
+        scheme=_scheme(),
+        level=args.level,
+        dilation_level=args.dilation_level,
+    )
+    print(f"granules: {len(report.granule_ids)}")
+    for granule_id, group_path in zip(report.granule_ids, report.group_paths):
+        print(f"  {granule_id}: {group_path}")
+    return 0
+
+
 def _query(args) -> int:
     repo = open_repo(args.repo)
     if declares_podaac_container(repo):  # only virtual repos need (and may trigger a login for) a token
@@ -104,6 +125,13 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--level", type=int, default=10)
     b.add_argument("--dilation-level", type=int, default=13)
     b.set_defaults(fn=_build)
+    cb = sub.add_parser(
+        "collection-build", help="build a one-store virtual dataset from the fixed three-granule collection"
+    )
+    cb.add_argument("--repo", required=True)
+    cb.add_argument("--level", type=int, default=10)
+    cb.add_argument("--dilation-level", type=int, default=13)
+    cb.set_defaults(fn=_collection_build)
     qp = sub.add_parser("query", help="step 3: region query with over-fetch and false-negative check")
     qp.add_argument("--repo", required=True)
     qp.add_argument("--array", default=ARRAY)
@@ -112,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     qp.add_argument("--pixel-level", type=int, default=13)
     qp.set_defaults(fn=_query)
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or argv[0] not in {"inputs", "build", "query", "-h", "--help"}:
+    if not argv or argv[0] not in {"inputs", "build", "collection-build", "query", "-h", "--help"}:
         return inputs.main(argv)  # backwards compatible: bare invocation == step-1 report
     if argv[0] == "inputs":
         return inputs.main(argv[1:])  # inputs.main has its own --short-name/--temporal; forward them

@@ -227,9 +227,60 @@ def test_inputs_subcommand_forwards_its_options_to_inputs_main(monkeypatch):
     assert seen == [["--short-name", "X"]]
 
 
+def test_cli_collection_build_discovers_and_builds_the_fixed_collection(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+
+    refs = [SimpleNamespace(name=name) for name in cli.inputs.DEMO_GRANULE_NAMES]
+    monkeypatch.setattr(cli.inputs, "find_demo_collection", lambda: refs)
+    monkeypatch.setattr(cli, "edl_token", lambda: "SENTINEL")
+    seen = {}
+
+    def build(path, granules, *, open_fn, token, scheme, level, dilation_level):
+        seen.update(path=path, granules=granules, open_fn=open_fn, token=token, scheme=scheme,
+                    level=level, dilation_level=dilation_level)
+        return SimpleNamespace(
+            granule_ids=tuple(ref.name for ref in granules),
+            group_paths=tuple(f"granules/{ref.name}" for ref in granules),
+        )
+
+    monkeypatch.setattr(cli, "build_collection_store", build, raising=False)
+
+    code = cli.main(["collection-build", "--repo", str(tmp_path / "repo"), "--level", "8",
+                     "--dilation-level", "11"])
+
+    assert code == 0
+    assert seen["path"] == str(tmp_path / "repo")
+    assert seen["granules"] == refs
+    assert seen["open_fn"] is cli.inputs.open_virtual
+    assert seen["token"] == "SENTINEL"
+    assert seen["scheme"].name == "stare"
+    assert seen["level"] == 8
+    assert seen["dilation_level"] == 11
+    output = capsys.readouterr().out
+    assert all(name in output for name in cli.inputs.DEMO_GRANULE_NAMES)
+
+
+def test_cli_collection_build_reports_missing_inventory(monkeypatch, tmp_path, capsys):
+    def missing():
+        raise LookupError("CMR did not return a required demo granule")
+
+    monkeypatch.setattr(cli.inputs, "find_demo_collection", missing)
+
+    code = cli.main(["collection-build", "--repo", str(tmp_path / "repo")])
+
+    assert code == 2
+    assert "required demo granule" in capsys.readouterr().err
+
+
 def test_bare_module_invocation_still_runs_inputs_help():
     proc = subprocess.run([sys.executable, "-m", "virtualizarr_dggs.demo", "--help"], capture_output=True, text=True)
-    assert proc.returncode == 0 and "inputs" in proc.stdout and "build" in proc.stdout and "query" in proc.stdout
+    assert (
+        proc.returncode == 0
+        and "inputs" in proc.stdout
+        and "build" in proc.stdout
+        and "collection-build" in proc.stdout
+        and "query" in proc.stdout
+    )
 
 
 @pytest.mark.network
@@ -247,3 +298,51 @@ def test_build_and_query_real_granule(tmp_path, stare):
     q2 = demo_query.run_query(root, ARR, rlat, rlon, scheme=stare, region_level=12, pixel_level=13)
     assert q2.false_negatives == 0
     assert 0 < q2.overfetch < 50
+
+
+@pytest.mark.network
+def test_collection_build_persists_three_real_granules(tmp_path):
+    from virtualizarr_dggs.demo.inputs import find_demo_collection
+
+    refs = find_demo_collection()
+    token = cli.edl_token()
+    path = tmp_path / "collection"
+    report = demo_store.build_collection_store(path, refs, token=token, scheme=cli._scheme(), level=10,
+                                               dilation_level=13)
+    root = zarr.open_group(demo_store.open_repo(path, token=token).readonly_session("main").store, mode="r")
+    assert report.granule_ids == tuple(cli.inputs.DEMO_GRANULE_NAMES)
+    assert report.group_paths == tuple(f"granules/{name}" for name in cli.inputs.DEMO_GRANULE_NAMES)
+    assert list(root["collection/index/granule_id"][:]) == list(cli.inputs.DEMO_GRANULE_NAMES)
+    index = root["collection/index"]
+    assert index.attrs["version"] == "2"
+    expected = {
+        cli.inputs.DEMO_GRANULE_NAMES[0]: ((1, 2030, 1354), (1, 1015, 677), (1015, 677)),
+        cli.inputs.DEMO_GRANULE_NAMES[1]: ((1, 2030, 1354), (1, 1015, 677), (1015, 677)),
+        cli.inputs.DEMO_GRANULE_NAMES[2]: ((1, 2040, 1354), (1, 1020, 677), (1020, 677)),
+    }
+    for granule_index, (name, (shape, data_chunks, geo_chunks)) in enumerate(expected.items()):
+        group = root[f"granules/{name}"]
+        assert group[ARR].shape == group["sst_dtime"].shape == shape
+        assert group[ARR].chunks == group["sst_dtime"].chunks == data_chunks
+        assert group["lat"].shape == group["lon"].shape == shape[-2:]
+        assert group["lat"].chunks == group["lon"].chunks == geo_chunks
+        assert group.attrs["source_url"].endswith(f"{name}.nc")
+        sample = group[ARR][0, :1, :1]
+        assert sample.shape == (1, 1)
+        covers = ChunkCovers.open(group, ARR)
+        assert covers.meta.arrays == (ARR, "sst_dtime")
+        chunk_time_bounds = group["dggs_chunk_covers/g0/time_bounds_ns"][:]
+        assert chunk_time_bounds.shape == (covers.meta.n_chunks(), 2)
+        reference_time_ns = group.attrs["reference_time_ns"]
+        fill = group["sst_dtime"].attrs["_FillValue"]
+        expected_bounds = []
+        for chunk_index in range(covers.meta.n_chunks()):
+            offsets = np.asarray(group["sst_dtime"][covers.meta.full_chunk_slice(chunk_index)])
+            valid = np.isfinite(offsets) & (offsets != fill)
+            expected_bounds.append(
+                [reference_time_ns + int(offsets[valid].min()) * 1_000_000_000,
+                 reference_time_ns + int(offsets[valid].max()) * 1_000_000_000]
+            )
+        np.testing.assert_array_equal(chunk_time_bounds, expected_bounds)
+        span_start, span_stop = index["granule_span_offsets"][granule_index:granule_index + 2]
+        np.testing.assert_array_equal(index["granule_spans"][span_start:span_stop], covers.extent)

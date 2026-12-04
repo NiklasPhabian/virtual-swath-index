@@ -14,7 +14,8 @@ Increment 2 done: `schemes` (`Scheme` protocol, `StareScheme` over `ruststare`),
 block extents (`ChunkCovers.concat` for granules concatenated along axis 0),
 scheme-checked `intersecting(region, scheme)`, and `ChunkCovers.build` — the
 `hull` strategy (dilated spherical convex hull per chunk → `region_cover`).
-No xarray/VirtualiZarr wiring or S2 backend yet.
+The MODIS demo now writes independently covered granules through
+VirtualiZarr/Icechunk; collection queries and the S2 backend remain future work.
 
 ```python
 import icechunk
@@ -81,3 +82,20 @@ Over-fetch is decoded bytes of the selected chunks / decoded bytes kept (both
 pixels x itemsize, so it is independent of compression and always >= 1).
 Stored bytes fetched (data + lat + lon chunks, via `store.getsize`) are
 reported separately and are not part of that ratio.
+
+## Build the initial multi-granule collection
+
+```bash
+.venv/bin/python -m virtualizarr_dggs.demo collection-build --repo ./sst-collection --level 10 --dilation-level 13
+```
+
+This builds the fixed 2024-06-15 00:00, 00:05, and 00:10 UTC MODIS-Aqua
+granules into one Icechunk repo, with each granule's original arrays and
+virtual source references under `granules/<producer_granule_id>`. Each group
+gets its own STARE covers at `dggs_chunk_covers/g0`, aligned to its original
+physical chunks, with per-chunk observation-time bounds derived from
+`time + sst_dtime`. The versioned collection index records granule paths,
+conservative time bounds, and flattened spatial summaries; it does not
+duplicate source byte references. The granules, covers, and index are
+published in one Icechunk commit. This increment does not yet run collection
+queries. NASA source access needs Earthdata Login as described above.

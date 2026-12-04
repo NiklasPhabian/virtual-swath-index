@@ -1,6 +1,8 @@
+import copy
 import json
 import sys
 import types
+import urllib.parse
 import warnings
 from pathlib import Path
 
@@ -10,6 +12,11 @@ from virtualizarr_dggs.demo import inputs
 
 FIXTURE = Path(__file__).parent / "fixtures" / "cmr_modis_a_l2p_20240615T0000.json"
 NAME = "20240615000000-JPL-L2P_GHRSST-SSTskin-MODIS_A-N-v02.0-fv01.0"
+DEMO_GRANULE_NAMES = (
+    NAME,
+    "20240615000500-JPL-L2P_GHRSST-SSTskin-MODIS_A-N-v02.0-fv01.0",
+    "20240615001000-JPL-L2P_GHRSST-SSTskin-MODIS_A-N-v02.0-fv01.0",
+)
 HTTPS = (
     "https://archive.podaac.earthdata.nasa.gov/podaac-ops-cumulus-protected/"
     f"MODIS_A-JPL-L2P-v2019.0/{NAME}.nc"
@@ -72,6 +79,43 @@ def test_find_granules_builds_cmr_query_and_returns_refs(cmr_page):
     assert "short_name=MODIS_A-JPL-L2P-v2019.0" in seen[0]
     assert "temporal=2024-06-15T00%3A00%3A00Z%2C2024-06-15T00%3A01%3A00Z" in seen[0]
     assert "page_size=3" in seen[0]
+
+
+def _collection_page(cmr_page, names):
+    template = cmr_page["items"][0]
+    items = []
+    for name in names:
+        item = copy.deepcopy(template)
+        umm = item["umm"]
+        old_name = umm["GranuleUR"]
+        umm["GranuleUR"] = name
+        for related in umm["RelatedUrls"]:
+            related["URL"] = related["URL"].replace(old_name, name)
+        for entry in umm["DataGranule"]["ArchiveAndDistributionInformation"]:
+            if old_name in entry.get("Name", ""):
+                entry["Name"] = entry["Name"].replace(old_name, name)
+        items.append(item)
+    return {"items": list(reversed(items))}
+
+
+def test_find_demo_collection_returns_fixed_ids_in_time_order(cmr_page):
+    page = _collection_page(cmr_page, (*DEMO_GRANULE_NAMES, "unrelated"))
+    seen = []
+
+    refs = inputs.find_demo_collection(fetch_json=lambda url: seen.append(url) or page)
+
+    assert [ref.name for ref in refs] == list(DEMO_GRANULE_NAMES)
+    assert len(seen) == 1
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(seen[0]).query)
+    assert query["short_name"] == ["MODIS_A-JPL-L2P-v2019.0"]
+    assert query["temporal"] == ["2024-06-15T00:00:00Z,2024-06-15T00:15:00Z"]
+
+
+def test_find_demo_collection_reports_a_missing_fixed_granule(cmr_page):
+    page = _collection_page(cmr_page, DEMO_GRANULE_NAMES[:2])
+
+    with pytest.raises(LookupError, match=DEMO_GRANULE_NAMES[2]):
+        inputs.find_demo_collection(fetch_json=lambda _: page)
 
 
 def test_probe_reports_existing_object_with_size(umm):

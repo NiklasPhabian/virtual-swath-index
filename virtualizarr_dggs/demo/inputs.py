@@ -182,6 +182,26 @@ def open_virtual(ref: GranuleRef) -> xr.Dataset:
 
 
 DEFAULT_TEMPORAL = ("2024-06-15T00:00:00Z", "2024-06-15T00:01:00Z")
+DEMO_COLLECTION_TEMPORAL = ("2024-06-15T00:00:00Z", "2024-06-15T00:15:00Z")
+DEMO_GRANULE_NAMES = (
+    "20240615000000-JPL-L2P_GHRSST-SSTskin-MODIS_A-N-v02.0-fv01.0",
+    "20240615000500-JPL-L2P_GHRSST-SSTskin-MODIS_A-N-v02.0-fv01.0",
+    "20240615001000-JPL-L2P_GHRSST-SSTskin-MODIS_A-N-v02.0-fv01.0",
+)
+
+
+def find_demo_collection(
+    short_name: str = DEFAULT_SHORT_NAME,
+    *,
+    fetch_json: Callable[[str], Mapping] = _fetch_json,
+) -> list[GranuleRef]:
+    """Find the fixed three-granule collection in reproducible timestamp order."""
+    refs = find_granules(short_name, DEMO_COLLECTION_TEMPORAL, limit=1000, fetch_json=fetch_json)
+    by_name = {ref.name: ref for ref in refs if ref.name in DEMO_GRANULE_NAMES}
+    missing = [name for name in DEMO_GRANULE_NAMES if name not in by_name]
+    if missing:
+        raise LookupError(f"CMR did not return required demo granules: {', '.join(missing)}")
+    return [by_name[name] for name in DEMO_GRANULE_NAMES]
 
 
 @dataclass(frozen=True)
