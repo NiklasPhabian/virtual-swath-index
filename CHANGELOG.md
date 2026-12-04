@@ -5,6 +5,23 @@ tests missed them.
 
 ## Unreleased
 
+### Real MODIS verification
+
+#### Fixed
+- Build and query treated finite geolocation fill values as coordinates;
+  the real MODIS granule's `-999` fills caused hemisphere-sized hull errors.
+  Declared `_FillValue` values, including the encoded DMR++ representation,
+  are now masked when reading geolocation for covers, queries, and default
+  regions. Found by the first credentialed end-to-end run; synthetic fixtures
+  used NaNs instead of finite geolocation fills and missed it.
+
+#### Verified
+- Earthdata-authenticated virtual reads work outside AWS. For the sample
+  granule, SST and geolocation are co-chunked. Default and smaller-region
+  queries had zero false negatives; they selected four and one chunks
+  respectively, with 16.17 and 370.04 decoded-byte over-fetch. The brute-force
+  validation's full geolocation reads are excluded from selected-chunk bytes.
+
 ### Demo steps 2–3
 
 #### Added

@@ -8,6 +8,7 @@ import sys
 import numpy as np
 import zarr
 
+from ..query import read_geolocation
 from . import inputs
 from .query import format_query_report, run_query
 from .store import build_store, declares_podaac_container, open_repo
@@ -82,7 +83,7 @@ def _query(args) -> int:
     if args.region:
         rlat, rlon = args.region
     else:
-        rlat, rlon = default_region(root["lat"][:], root["lon"][:])
+        rlat, rlon = default_region(read_geolocation(root["lat"]), read_geolocation(root["lon"]))
     rep = run_query(root, args.array, rlat, rlon, scheme=_scheme(), region_level=args.region_level,
                     pixel_level=args.pixel_level)
     print("\n".join(format_query_report(rep)))

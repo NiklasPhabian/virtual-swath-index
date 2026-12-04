@@ -78,6 +78,35 @@ def test_overfetch_is_at_least_one_for_highly_compressible_data(native_store_con
     assert 0 < q.fetched_bytes(root[ARR], mask) < rep.bytes_kept
 
 
+@pytest.mark.parametrize("fill_attribute", [-999.0, "AAAAAAA4j8A="])
+def test_fill_valued_geolocation_is_excluded_from_build_and_query(native_store, stare, fill_attribute):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    for name in ("lat", "lon"):
+        root[name].attrs["_FillValue"] = fill_attribute
+        root[name][0, 0] = -999.0
+        root[name][1, 1] = -999.0
+    covers, _ = demo_store.add_covers(root, scheme=stare, level=12, dilation_level=14, arrays=(ARR,))
+    mask = np.ones(covers.meta.chunks_per_axis(), dtype=bool)
+    selected = q.read_chunks(root, covers.meta, mask, ("lat", "lon"))
+    assert np.isnan(selected["lat"][0, 0])
+    assert np.isnan(selected["lon"][1, 1])
+    report = demo_query.run_query(root, ARR, RING_LAT, RING_LON, scheme=stare, region_level=11, pixel_level=11)
+    assert report.false_negatives == 0
+    assert report.pixels_kept > 0
+
+
+def test_read_chunks_preserves_zero_geolocation_without_missing_value_attribute(covered_root):
+    repo, _ = covered_root
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    root["lat"][0, 0] = 0.0
+    meta = ChunkCovers.open(root, ARR).meta
+    result = q.read_chunks(root, meta, np.ones(meta.chunks_per_axis(), dtype=bool), ("lat",))
+    assert result["lat"][0, 0] == 0.0
+
+
 def _poison_covers(repo, stare) -> None:
     """Write covers over `repo`'s main branch, then replace every chunk's cover with a span the region
     can never meet, so the region query must report false negatives.
@@ -151,6 +180,19 @@ def test_cli_query_runs_against_a_local_store_and_exits_zero(covered_root, tmp_p
     assert code == 0 and "false negatives: 0" in out and "over-fetch:" in out
 
 
+def test_cli_default_region_skips_fill_valued_centre(covered_root, tmp_path, capsys, monkeypatch):
+    _forbid_token(monkeypatch)
+    repo, _ = covered_root
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    for name in ("lat", "lon"):
+        root[name].attrs["_FillValue"] = -999.0
+        root[name][12, 16] = -999.0
+    session.commit("missing centre")
+    code = cli.main(["query", "--repo", str(tmp_path / "repo"), "--region-level", "11", "--pixel-level", "11"])
+    assert code == 0 and "false negatives: 0" in capsys.readouterr().out
+
+
 def test_cli_query_exits_one_on_false_negatives(native_store, stare, tmp_path, capsys, monkeypatch):
     _forbid_token(monkeypatch)
     repo, _ = native_store
@@ -201,7 +243,7 @@ def test_build_and_query_real_granule(tmp_path, stare):
     assert rep.n_chunks > 0 and rep.manifest_bytes > 0
     root = zarr.open_group(demo_store.open_repo(tmp_path / "repo", token=token).readonly_session("main").store,
                            mode="r")
-    rlat, rlon = cli.default_region(root["lat"][:], root["lon"][:])
+    rlat, rlon = cli.default_region(q.read_geolocation(root["lat"]), q.read_geolocation(root["lon"]))
     q2 = demo_query.run_query(root, ARR, rlat, rlon, scheme=stare, region_level=12, pixel_level=13)
     assert q2.false_negatives == 0
     assert 0 < q2.overfetch < 50

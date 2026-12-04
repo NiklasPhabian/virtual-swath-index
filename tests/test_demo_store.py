@@ -29,6 +29,25 @@ def test_add_covers_writes_openable_covers_and_reports_sizes(native_store, stare
     assert rep.build_seconds >= 0.0
 
 
+def test_add_covers_ignores_finite_geolocation_fill_values(native_store, stare):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    for name in ("lat", "lon"):
+        root[name].attrs["_FillValue"] = -999.0
+        root[name][7, :10] = -999.0
+    covers, _ = demo_store.add_covers(root, scheme=stare, level=12, dilation_level=14, arrays=(ARR,))
+    lat_all, lon_all = root["lat"][:], root["lon"][:]
+    lat_all[7, :10] = lon_all[7, :10] = np.nan
+    expected = ChunkCovers.build(lat_all, lon_all, root[ARR].chunks, scheme=stare,
+                                 level=12, dilation_level=14, arrays=(ARR,))
+    np.testing.assert_array_equal(covers.chunk(0), expected.chunk(0))
+    lat, lon = root["lat"][:7, :10], root["lon"][:7, :10]
+    from virtualizarr_dggs import spans
+    pixel_spans = stare.spans(stare.cells(lat.ravel(), lon.ravel(), 14))
+    assert spans.contains(covers.chunk(0), pixel_spans).all()
+
+
 def test_add_covers_rejects_arrays_with_different_chunking(native_store, stare):
     repo, _ = native_store
     session = repo.writable_session("main")

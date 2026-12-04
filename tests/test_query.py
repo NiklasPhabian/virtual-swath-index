@@ -61,6 +61,16 @@ def test_read_chunks_with_empty_mask_touches_no_chunk(native_store):
     assert np.isnan(out["lat"]).all()
 
 
+@pytest.mark.parametrize("fill", ["not-base64", [1, 2]])
+def test_read_geolocation_rejects_invalid_fill_metadata(native_store, fill):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    root["lat"].attrs["_FillValue"] = fill
+    with pytest.raises(ConventionError, match="_FillValue"):
+        query.read_geolocation(root["lat"])
+
+
 def _loop_oracle(stare, lat, lon, region, level):
     out = np.zeros(lat.shape, dtype=bool)
     for idx in np.ndindex(lat.shape):

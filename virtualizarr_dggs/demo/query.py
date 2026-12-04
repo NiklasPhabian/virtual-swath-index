@@ -10,7 +10,7 @@ import numpy as np
 import zarr
 
 from ..covers import ChunkCovers
-from ..query import fetched_bytes, pixels_in_region, read_chunks
+from ..query import fetched_bytes, pixels_in_region, read_chunks, read_geolocation
 from ..schemes import Scheme
 
 
@@ -52,8 +52,8 @@ def run_query(group: zarr.Group, array: str, region_lat, region_lon, *, scheme: 
     itemsize = group[array].dtype.itemsize
     seconds = time.perf_counter() - t0
 
-    lat_all = np.asarray(group[lat_name][:], dtype=np.float64)
-    lon_all = np.asarray(group[lon_name][:], dtype=np.float64)
+    lat_all = read_geolocation(group[lat_name])
+    lon_all = read_geolocation(group[lon_name])
     in_region = pixels_in_region(lat_all, lon_all, region, scheme=scheme, level=level)
     chunk_selected = np.zeros(meta.array_shape[-2:], dtype=bool)  # lat/lon grid: the trailing two axes
     for k in np.flatnonzero(mask.ravel()):

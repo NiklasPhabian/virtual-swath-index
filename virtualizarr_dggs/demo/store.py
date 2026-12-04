@@ -13,7 +13,7 @@ import zarr
 
 from ..convention import ConventionError
 from ..covers import ChunkCovers
-from ..query import fetched_bytes
+from ..query import fetched_bytes, read_geolocation
 from ..schemes import Scheme
 
 PODAAC_HTTPS = "https://archive.podaac.earthdata.nasa.gov/"
@@ -100,7 +100,7 @@ def add_covers(group: zarr.Group, *, scheme: Scheme, level: int, dilation_level:
                 f"geolocation {name!r} chunks {z.chunks} differ from the data chunks {spatial_chunks}; "
                 f"reading lat/lon on their own chunk grid is not supported")
     t0 = time.perf_counter()
-    lat, lon = np.asarray(lat_z[:], dtype=np.float64), np.asarray(lon_z[:], dtype=np.float64)
+    lat, lon = read_geolocation(lat_z), read_geolocation(lon_z)
     covers = ChunkCovers.build(lat, lon, chunks, scheme=scheme, level=level, dilation_level=dilation_level,
                                arrays=arrays, geolocation=geolocation)
     covers.write(group, cover_group)

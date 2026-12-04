@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import numbers
+import struct
 from collections.abc import Sequence
 
 import numpy as np
@@ -33,6 +37,23 @@ def fetched_bytes(array: zarr.Array, mask: np.ndarray) -> int:
     return int(sum(sync(array.store.getsize(key)) for key in chunk_keys(array, mask)))
 
 
+def read_geolocation(array: zarr.Array, selection=...) -> np.ndarray:
+    """Read coordinates as floats, replacing declared fill values with NaN."""
+    values = np.array(array[selection], dtype=np.float64, copy=True)
+    if "_FillValue" not in array.attrs:
+        return values
+    fill = array.attrs["_FillValue"]
+    if isinstance(fill, str):
+        try:
+            fill = struct.unpack("<d", base64.b64decode(fill, validate=True))[0]
+        except (binascii.Error, ValueError, struct.error) as exc:
+            raise ConventionError(f"{array.path!r} has an invalid encoded _FillValue") from exc
+    if not isinstance(fill, numbers.Real) or isinstance(fill, bool):
+        raise ConventionError(f"{array.path!r} has a non-numeric _FillValue")
+    values[values == fill] = np.nan
+    return values
+
+
 def read_chunks(group: zarr.Group, meta: ChunkCoverMeta, mask: np.ndarray,
                 names: Sequence[str]) -> dict[str, np.ndarray]:
     """Float64 arrays, NaN outside the selected chunks, read one chunk at a time.
@@ -55,7 +76,7 @@ def read_chunks(group: zarr.Group, meta: ChunkCoverMeta, mask: np.ndarray,
         full = np.full(arr.shape, np.nan, dtype=np.float64)
         for k in ks:
             sl = slicer(int(k))
-            full[sl] = arr[sl]
+            full[sl] = read_geolocation(arr, sl) if name in meta.geolocation.values() else arr[sl]
         out[name] = full
     return out
 
