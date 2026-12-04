@@ -41,15 +41,17 @@ def build(lat: np.ndarray, lon: np.ndarray, chunk_shape: Sequence[int], *, schem
         if not isinstance(lv, (int, np.integer)) or isinstance(lv, bool) or not 0 <= lv <= scheme.max_level:
             raise ConventionError(f"{what} must be an integer in [0, {scheme.max_level}], got {lv!r}")
     delta = 2.0 * scheme.cell_radius(dilation_level)
+    chunk_shape = tuple(chunk_shape)
+    lead = (1,) * max(len(chunk_shape) - 2, 0)  # lat/lon are the trailing two axes; leading axes are singleton
     meta = ChunkCoverMeta(
-        scheme=scheme.name, array_shape=lat.shape, chunk_shape=tuple(chunk_shape),
+        scheme=scheme.name, array_shape=(*lead, *lat.shape), chunk_shape=chunk_shape,
         geolocation={"lat": geolocation[0], "lon": geolocation[1]},
         cover={"strategy": "hull", "level": int(level), "dilation_level": int(dilation_level)},
         arrays=tuple(arrays),
     )
     per_chunk = []
     for k in range(meta.n_chunks()):
-        sl = meta.chunk_slice(k)
+        sl = meta.chunk_slice(k)  # 2-D: indexes lat/lon directly
         pts = chunk_samples(lat[sl], lon[sl])
         if pts is None:
             per_chunk.append(spans.EMPTY)

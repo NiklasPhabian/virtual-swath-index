@@ -1,9 +1,10 @@
 import numpy as np
 import pytest
+import zarr
 from zarr.core.sync import sync
 
 from virtualizarr_dggs import query
-from virtualizarr_dggs.convention import ChunkCoverMeta
+from virtualizarr_dggs.convention import ChunkCoverMeta, ConventionError
 from tests.conftest import SWATH_CHUNK, SWATH_SHAPE, swath_grid
 
 
@@ -90,3 +91,12 @@ def test_pixels_in_region_is_all_false_for_disjoint_region(stare):
     lat, lon = swath_grid()
     far = stare.region_cover(np.array([-40.0, -40.0, -39.0, -39.0]), np.array([10.0, 11.0, 11.0, 10.0]), 10)
     assert not query.pixels_in_region(lat, lon, far, scheme=stare, level=11).any()
+
+
+def test_read_chunks_refuses_geolocation_not_cochunked_with_the_cover_grid(native_store):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    root.create_array("odd_lat", shape=SWATH_SHAPE, chunks=(4, 4), dtype="f8")
+    with pytest.raises(ConventionError, match="odd_lat"):
+        query.read_chunks(root, _meta(), np.ones((3, 4), dtype=bool), ("odd_lat",))

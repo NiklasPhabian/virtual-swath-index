@@ -19,9 +19,9 @@ RING_LAT = np.array([30.00, 30.00, 30.02, 30.02])
 RING_LON = np.array([-120.0, -119.98, -119.98, -120.0])
 
 
-@pytest.fixture
-def covered_root(native_store, stare):
-    repo, _ = native_store
+@pytest.fixture(params=["native_store", "native_store_l2p"])
+def covered_root(request, stare):
+    repo, _ = request.getfixturevalue(request.param)
     session = repo.writable_session("main")
     root = zarr.open_group(session.store, mode="r+")
     # level=8/dilation_level=11 (used elsewhere for this fixture) dilates each chunk hull by ~half a
@@ -52,7 +52,7 @@ def test_run_query_has_no_false_negatives_and_consistent_counts(covered_root, st
     lat_all, lon_all = root["lat"][:], root["lon"][:]
     expected_kept = q.pixels_in_region(lat_all, lon_all, region, scheme=stare, level=max(region_level, pixel_level))
     assert rep.pixels_kept == int(expected_kept.sum())
-    assert rep.bytes_fetched == sum(q.fetched_bytes(root[n], mask) for n in (ARR, "lat", "lon")) > 0
+    assert rep.bytes_fetched == sum(q.fetched_bytes(root[n], mask.reshape(root[n].cdata_shape)) for n in (ARR, "lat", "lon")) > 0
     assert 0 < rep.pixels_kept <= rep.pixels_fetched
     assert rep.bytes_kept == rep.pixels_kept * root[ARR].dtype.itemsize
     assert rep.bytes_decoded == rep.pixels_fetched * root[ARR].dtype.itemsize

@@ -149,3 +149,18 @@ def test_chunk_slice_rejects_out_of_range_index():
         m.chunk_slice(9)
     with pytest.raises(IndexError):
         m.chunk_slice(-1)
+
+
+def test_chunk_slice_indexes_the_trailing_two_axes_of_a_singleton_leading_meta():
+    m = _meta_small((1, 5, 7), (1, 2, 3))
+    assert m.chunks_per_axis() == (1, 3, 3)
+    assert m.chunk_slice(0) == (slice(0, 2), slice(0, 3))
+    assert m.chunk_slice(5) == (slice(2, 4), slice(6, 7))
+    assert m.chunk_slice(8) == (slice(4, 5), slice(6, 7))
+    assert m.full_chunk_slice(5) == (slice(0, 1), slice(2, 4), slice(6, 7))
+
+
+@pytest.mark.parametrize(("shape", "chunks"), [((7,), (3,)), ((2, 5, 7), (1, 2, 3)), ((1, 5, 7), (2, 2, 3))])
+def test_chunk_slice_refuses_metas_without_singleton_leading_axes(shape, chunks):
+    with pytest.raises(ConventionError):
+        _meta_small(shape, chunks).chunk_slice(0)

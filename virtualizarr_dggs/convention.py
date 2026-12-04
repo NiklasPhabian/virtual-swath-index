@@ -65,15 +65,29 @@ class ChunkCoverMeta:
     def n_chunks(self) -> int:
         return math.prod(self.chunks_per_axis())
 
-    def chunk_slice(self, k: int) -> tuple[slice, ...]:
-        """Slices of C-order chunk `k` over the first two axes; the ragged last chunk is clipped."""
+    def _check_spatial_axes(self) -> None:
+        if len(self.array_shape) < 2:
+            raise ConventionError(f"need at least 2 axes (spatial axes are the trailing two), got {self.array_shape}")
+        lead = list(zip(self.array_shape[:-2], self.chunk_shape[:-2]))
+        if any(n != 1 or c != 1 for n, c in lead):
+            raise ConventionError(
+                f"leading axes must all have size 1 and chunk size 1, got shape {self.array_shape} "
+                f"chunks {self.chunk_shape}")
+
+    def chunk_slice(self, k: int) -> tuple[slice, slice]:
+        """Slices of C-order chunk `k` over the trailing two (spatial) axes; the ragged last chunk is clipped."""
+        self._check_spatial_axes()
         grid = self.chunks_per_axis()
         if not 0 <= k < self.n_chunks():
             raise IndexError(f"chunk index {k} out of range for {grid}")
-        i, j = divmod(int(k), grid[1])
-        c0, c1 = self.chunk_shape[:2]
-        n0, n1 = self.array_shape[:2]
+        i, j = divmod(int(k), grid[-1])
+        c0, c1 = self.chunk_shape[-2:]
+        n0, n1 = self.array_shape[-2:]
         return (slice(i * c0, min((i + 1) * c0, n0)), slice(j * c1, min((j + 1) * c1, n1)))
+
+    def full_chunk_slice(self, k: int) -> tuple[slice, ...]:
+        """`chunk_slice` padded with `slice(0, 1)` for each leading axis, indexing the full-rank data array."""
+        return (slice(0, 1),) * (len(self.array_shape) - 2) + self.chunk_slice(k)
 
     def to_attrs(self) -> dict:
         return {

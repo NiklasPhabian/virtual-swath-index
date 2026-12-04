@@ -35,16 +35,26 @@ def fetched_bytes(array: zarr.Array, mask: np.ndarray) -> int:
 
 def read_chunks(group: zarr.Group, meta: ChunkCoverMeta, mask: np.ndarray,
                 names: Sequence[str]) -> dict[str, np.ndarray]:
-    """Full-shape float64 arrays, NaN outside the selected chunks, read one chunk at a time."""
+    """Float64 arrays, NaN outside the selected chunks, read one chunk at a time.
+
+    Each named array must be either the full-rank data grid or a 2-D array co-chunked with its trailing two axes
+    (lat/lon); the result has the array's own shape.
+    """
     ks = _selected(mask, meta.chunks_per_axis())
+    spatial = (meta.array_shape[-2:], meta.chunk_shape[-2:])
     out = {}
     for name in names:
         arr = group[name]
-        if tuple(arr.shape) != meta.array_shape or tuple(arr.chunks) != meta.chunk_shape:
-            raise ConventionError(f"{name!r} shape/chunks {arr.shape}/{arr.chunks} do not match cover grid")
-        full = np.full(meta.array_shape, np.nan, dtype=np.float64)
+        got = (tuple(arr.shape), tuple(arr.chunks))
+        if got == (meta.array_shape, meta.chunk_shape):
+            slicer = meta.full_chunk_slice
+        elif got == spatial:
+            slicer = meta.chunk_slice
+        else:
+            raise ConventionError(f"{name!r} shape/chunks {got[0]}/{got[1]} do not match cover grid")
+        full = np.full(arr.shape, np.nan, dtype=np.float64)
         for k in ks:
-            sl = meta.chunk_slice(int(k))
+            sl = slicer(int(k))
             full[sl] = arr[sl]
         out[name] = full
     return out

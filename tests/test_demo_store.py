@@ -3,6 +3,7 @@ import pytest
 import zarr
 from zarr.core.sync import sync
 
+from virtualizarr_dggs.convention import ConventionError
 from virtualizarr_dggs.covers import ChunkCovers
 from virtualizarr_dggs.demo import store as demo_store
 
@@ -45,6 +46,48 @@ def test_add_covers_requires_2d_geolocation(native_store, stare):
     with pytest.raises(ValueError, match="2-D"):
         demo_store.add_covers(root, scheme=stare, level=8, dilation_level=11, arrays=(ARR,),
                               geolocation=("lat1", "lon"))
+
+
+def test_add_covers_accepts_the_l2p_time_leading_layout(native_store_l2p, stare):
+    repo, _ = native_store_l2p
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    covers, rep = demo_store.add_covers(root, scheme=stare, level=8, dilation_level=11, arrays=(ARR,))
+    assert covers.meta.array_shape == (1, 24, 32) and covers.meta.chunk_shape == (1, 8, 10)
+    assert rep.n_chunks == 12
+    keys = [f"{ARR}/c/0/{i}/{j}" for i in range(3) for j in range(4)]
+    assert rep.manifest_bytes == sum(sync(root[ARR].store.getsize(k)) for k in keys) > 0
+
+
+def test_add_covers_rejects_a_leading_axis_of_size_two(tmp_path, stare):
+    import icechunk
+    repo = icechunk.Repository.create(icechunk.local_filesystem_storage(str(tmp_path / "r")))
+    session = repo.writable_session("main")
+    root = zarr.group(store=session.store, overwrite=True)
+    for name in ("lat", "lon"):
+        root.create_array(name, shape=(24, 32), chunks=(8, 10), dtype="f8")
+    root.create_array(ARR, shape=(2, 24, 32), chunks=(1, 8, 10), dtype="i2")
+    with pytest.raises(ConventionError, match="leading"):
+        demo_store.add_covers(root, scheme=stare, level=8, dilation_level=11, arrays=(ARR,))
+
+
+def test_add_covers_rejects_geolocation_chunked_differently_from_the_data(native_store, stare):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    root.create_array("lat2", shape=(24, 32), chunks=(4, 4), dtype="f8")
+    with pytest.raises(ConventionError, match="lat2.*chunks"):
+        demo_store.add_covers(root, scheme=stare, level=8, dilation_level=11, arrays=(ARR,),
+                              geolocation=("lat2", "lon"))
+
+
+def test_add_covers_names_a_missing_geolocation_array(native_store, stare):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    with pytest.raises(ConventionError, match="nope"):
+        demo_store.add_covers(root, scheme=stare, level=8, dilation_level=11, arrays=(ARR,),
+                              geolocation=("nope", "lon"))
 
 
 def test_create_repo_registers_header_less_podaac_container(tmp_path):

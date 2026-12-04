@@ -55,7 +55,7 @@ def run_query(group: zarr.Group, array: str, region_lat, region_lon, *, scheme: 
     lat_all = np.asarray(group[lat_name][:], dtype=np.float64)
     lon_all = np.asarray(group[lon_name][:], dtype=np.float64)
     in_region = pixels_in_region(lat_all, lon_all, region, scheme=scheme, level=level)
-    chunk_selected = np.zeros(meta.array_shape, dtype=bool)
+    chunk_selected = np.zeros(meta.array_shape[-2:], dtype=bool)  # lat/lon grid: the trailing two axes
     for k in np.flatnonzero(mask.ravel()):
         chunk_selected[meta.chunk_slice(int(k))] = True
     false_negatives = int(np.count_nonzero(in_region & ~chunk_selected))

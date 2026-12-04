@@ -36,6 +36,28 @@ tests missed them.
   Found by the final review; missed because the tests only ran on machines
   without credentials, where `edl_token()` returns `None` before any network.
 
+- Real L2P granules are `(time=1, nj, ni)` but `chunk_slice` assumed the
+  array was 2-D and silently returned wrong slices for a 3-D meta, and
+  `add_covers` demanded lat/lon equal the full data shape (so real data would
+  have been rejected). The spatial axes are now the trailing two: `add_covers`
+  accepts rank >= 2 with singleton leading axes (size 1, chunk 1), `chunk_slice`
+  raises `ConventionError` otherwise, `ChunkCoverMeta.full_chunk_slice` indexes
+  the full-rank array, and `read_chunks` reads lat/lon (2-D) and data
+  (full-rank) accordingly. `add_covers` now also rejects lat/lon whose shape or
+  chunking differs from the data's trailing axes, and wraps missing lat/lon
+  into a `ConventionError` naming the array (was a zarr `KeyError`). Found by
+  the final review; missed because every fixture was 2-D and the network test
+  has never run.
+  Guards: the `native_store_l2p` fixture (end-to-end build -> query), the
+  `chunk_slice` trailing-axes tests and the negative `add_covers`/`read_chunks`
+  tests.
+
+#### Known gaps
+- Reading lat/lon on their own chunk grid is not implemented: lat/lon must be
+  co-chunked with the data array's trailing two axes (build fails fast,
+  `read_chunks` refuses). If real granules are not co-chunked, `build` fails
+  with a clear message; supporting them needs further work.
+
 #### Notes
 - Post-filter level is `max(pixel_level, region_level)` (the finer level);
   `min` would make the test a superset. The

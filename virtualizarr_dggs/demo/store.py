@@ -11,6 +11,7 @@ import icechunk
 import numpy as np
 import zarr
 
+from ..convention import ConventionError
 from ..covers import ChunkCovers
 from ..query import fetched_bytes
 from ..schemes import Scheme
@@ -79,10 +80,25 @@ def add_covers(group: zarr.Group, *, scheme: Scheme, level: int, dilation_level:
     for name in arrays[1:]:
         a = group[name]
         if (tuple(a.shape), tuple(a.chunks)) != (shape, chunks):
-            raise ValueError(f"{name!r} shape/chunks {a.shape}/{a.chunks} differ from {arrays[0]!r} {shape}/{chunks}")
-    lat_z, lon_z = group[geolocation[0]], group[geolocation[1]]
-    if lat_z.ndim != 2 or lon_z.ndim != 2 or tuple(lat_z.shape) != shape or tuple(lon_z.shape) != shape:
-        raise ValueError(f"geolocation must be 2-D arrays of shape {shape}")
+            raise ConventionError(f"{name!r} shape/chunks {a.shape}/{a.chunks} differ from {arrays[0]!r} {shape}/{chunks}")
+    if len(shape) < 2 or any(n != 1 or c != 1 for n, c in zip(shape[:-2], chunks[:-2])):
+        raise ConventionError(
+            f"{arrays[0]!r} shape/chunks {shape}/{chunks}: need rank >= 2 with every leading axis of size 1 and "
+            f"chunk size 1 (the spatial axes are the trailing two)")
+    spatial_shape, spatial_chunks = shape[-2:], chunks[-2:]
+    geo = []
+    for name in geolocation:
+        if name not in group:
+            raise ConventionError(f"geolocation array {name!r} not found")
+        geo.append(group[name])
+    lat_z, lon_z = geo
+    for name, z in zip(geolocation, geo):
+        if z.ndim != 2 or tuple(z.shape) != spatial_shape:
+            raise ConventionError(f"geolocation {name!r} must be a 2-D array of shape {spatial_shape}, got {z.shape}")
+        if tuple(z.chunks) != spatial_chunks:
+            raise ConventionError(
+                f"geolocation {name!r} chunks {z.chunks} differ from the data chunks {spatial_chunks}; "
+                f"reading lat/lon on their own chunk grid is not supported")
     t0 = time.perf_counter()
     lat, lon = np.asarray(lat_z[:], dtype=np.float64), np.asarray(lon_z[:], dtype=np.float64)
     covers = ChunkCovers.build(lat, lon, chunks, scheme=scheme, level=level, dilation_level=dilation_level,
