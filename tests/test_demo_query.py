@@ -52,11 +52,30 @@ def test_run_query_has_no_false_negatives_and_consistent_counts(covered_root, st
     lat_all, lon_all = root["lat"][:], root["lon"][:]
     expected_kept = q.pixels_in_region(lat_all, lon_all, region, scheme=stare, level=max(region_level, pixel_level))
     assert rep.pixels_kept == int(expected_kept.sum())
-    assert rep.bytes_fetched == q.fetched_bytes(root[ARR], mask) > 0
+    assert rep.bytes_fetched == sum(q.fetched_bytes(root[n], mask) for n in (ARR, "lat", "lon")) > 0
     assert 0 < rep.pixels_kept <= rep.pixels_fetched
     assert rep.bytes_kept == rep.pixels_kept * root[ARR].dtype.itemsize
-    assert rep.overfetch == rep.bytes_fetched / rep.bytes_kept >= 1.0
+    assert rep.bytes_decoded == rep.pixels_fetched * root[ARR].dtype.itemsize
+    assert rep.overfetch == rep.bytes_decoded / rep.bytes_kept >= 1.0
     assert rep.query_seconds >= 0.0
+
+
+def test_overfetch_is_at_least_one_for_highly_compressible_data(native_store_constant, stare):
+    repo, _ = native_store_constant
+    session = repo.writable_session("main")
+    demo_store.add_covers(zarr.open_group(session.store, mode="r+"), scheme=stare, level=12, dilation_level=14,
+                          arrays=(ARR,))
+    session.commit("covers")
+    root = zarr.open_group(repo.readonly_session("main").store, mode="r")
+    rep = demo_query.run_query(root, ARR, RING_LAT, RING_LON, scheme=stare, region_level=11, pixel_level=11)
+    itemsize = root[ARR].dtype.itemsize
+    assert 0 < rep.pixels_kept <= rep.pixels_fetched
+    assert rep.bytes_decoded == rep.pixels_fetched * itemsize
+    assert rep.overfetch == rep.bytes_decoded / rep.bytes_kept >= 1.0
+    # the fixture is only a valid probe if stored data bytes fall below the kept decoded bytes
+    region = stare.region_cover(RING_LAT, RING_LON, 11)
+    mask = ChunkCovers.open(root, ARR).intersecting(region, stare)
+    assert 0 < q.fetched_bytes(root[ARR], mask) < rep.bytes_kept
 
 
 def _poison_covers(repo, stare) -> None:
@@ -98,9 +117,9 @@ def test_run_query_reports_false_negatives_when_covers_are_broken(native_store, 
 
 def test_format_query_report_mentions_every_number():
     rep = demo_query.QueryReport(n_chunks_total=12, n_chunks_selected=3, bytes_fetched=600, bytes_kept=200,
-                                 pixels_fetched=300, pixels_kept=100, false_negatives=0, query_seconds=0.5)
+                                 bytes_decoded=1200, pixels_fetched=300, pixels_kept=100, false_negatives=0, query_seconds=0.5)
     text = "\n".join(demo_query.format_query_report(rep))
-    for token in ("3/12", "600", "200", "3.00", "100", "300", "false negatives: 0"):
+    for token in ("3/12", "600", "1200", "200", "6.00", "100", "300", "false negatives: 0"):
         assert token in text, token
 
 

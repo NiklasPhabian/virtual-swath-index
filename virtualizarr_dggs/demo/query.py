@@ -20,6 +20,7 @@ class QueryReport:
     n_chunks_selected: int
     bytes_fetched: int
     bytes_kept: int
+    bytes_decoded: int
     pixels_fetched: int
     pixels_kept: int
     false_negatives: int
@@ -27,7 +28,8 @@ class QueryReport:
 
     @property
     def overfetch(self) -> float:
-        return self.bytes_fetched / self.bytes_kept if self.bytes_kept else math.inf
+        """Decoded bytes of the selected data chunks over decoded bytes kept; stored bytes never enter the ratio."""
+        return self.bytes_decoded / self.bytes_kept if self.bytes_kept else math.inf
 
 
 def run_query(group: zarr.Group, array: str, region_lat, region_lon, *, scheme: Scheme, region_level: int,
@@ -46,7 +48,7 @@ def run_query(group: zarr.Group, array: str, region_lat, region_lon, *, scheme: 
     data = read_chunks(group, meta, mask, (array, lat_name, lon_name))
     level = max(pixel_level, region_level)
     keep = pixels_in_region(data[lat_name], data[lon_name], region, scheme=scheme, level=level)
-    fetched_px = int(np.isfinite(data[lat_name]).sum())
+    fetched_px = sum(math.prod(sl.stop - sl.start for sl in meta.chunk_slice(int(k))) for k in np.flatnonzero(mask))
     itemsize = group[array].dtype.itemsize
     seconds = time.perf_counter() - t0
 
@@ -60,7 +62,9 @@ def run_query(group: zarr.Group, array: str, region_lat, region_lon, *, scheme: 
 
     return QueryReport(
         n_chunks_total=meta.n_chunks(), n_chunks_selected=int(mask.sum()),
-        bytes_fetched=fetched_bytes(group[array], mask), bytes_kept=int(keep.sum()) * itemsize,
+        bytes_fetched=sum(fetched_bytes(group[n], mask.reshape(group[n].cdata_shape))
+                          for n in (array, lat_name, lon_name)),
+        bytes_kept=int(keep.sum()) * itemsize, bytes_decoded=fetched_px * itemsize,
         pixels_fetched=fetched_px, pixels_kept=int(keep.sum()),
         false_negatives=false_negatives, query_seconds=seconds,
     )
@@ -70,7 +74,8 @@ def format_query_report(rep: QueryReport) -> list[str]:
     over = "inf" if math.isinf(rep.overfetch) else f"{rep.overfetch:.2f}"
     return [
         f"chunks selected: {rep.n_chunks_selected}/{rep.n_chunks_total}",
-        f"bytes fetched: {rep.bytes_fetched}  bytes kept: {rep.bytes_kept}  over-fetch: {over}",
+        f"bytes fetched (stored, data+lat+lon): {rep.bytes_fetched}",
+        f"bytes decoded: {rep.bytes_decoded}  bytes kept: {rep.bytes_kept}  over-fetch: {over} (decoded/kept)",
         f"pixels fetched: {rep.pixels_fetched}  pixels kept: {rep.pixels_kept}",
         f"false negatives: {rep.false_negatives}",
         f"query seconds: {rep.query_seconds:.3f}",

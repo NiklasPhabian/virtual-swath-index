@@ -77,5 +77,7 @@ python -m virtualizarr_dggs.demo query --repo ./sst-repo  # step 3: region query
 `dggs_chunk_cover` companions into a local icechunk repo whose config
 registers the PO.DAAC HTTPS container without credentials; `query` opens it
 with the URS bearer token in an open-time config only (never persisted).
-Over-fetch is bytes fetched / bytes kept, measured through
-`store.getsize` on the selected chunk keys.
+Over-fetch is decoded bytes of the selected chunks / decoded bytes kept (both
+pixels x itemsize, so it is independent of compression and always >= 1).
+Stored bytes fetched (data + lat + lon chunks, via `store.getsize`) are
+reported separately and are not part of that ratio.

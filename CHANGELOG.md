@@ -20,6 +20,15 @@ tests missed them.
 - `build.build` enumerates chunks through `chunk_slice` (behaviour unchanged;
   `test_build` is the guard).
 
+#### Fixed
+- Over-fetch divided *stored* bytes (`getsize`) by *decoded* bytes kept, so
+  compressible data reported ratios below 1. `QueryReport.overfetch` is now
+  `bytes_decoded / bytes_kept` (decoded units only); `bytes_fetched` stays the
+  stored size, now counting the lat/lon chunks too, and is reported
+  separately. Found by the final whole-branch review; missed because the
+  fixtures' pseudo-random int16 data barely compresses, so stored ~ decoded.
+  Guard: `test_overfetch_is_at_least_one_for_highly_compressible_data`.
+
 #### Notes
 - Post-filter level is `max(pixel_level, region_level)` (the finer level);
   `min` would make the test a superset. The

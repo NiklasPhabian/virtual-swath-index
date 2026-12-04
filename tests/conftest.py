@@ -77,26 +77,46 @@ def swath_grid(lat0=30.0, lon0=-120.0, dlat=0.01, dlon=0.01, shape=SWATH_SHAPE):
     return lat, ((lon + 180.0) % 360.0) - 180.0
 
 
-@pytest.fixture
-def native_store(tmp_path):
-    """Committed local icechunk repo with lat/lon/sst written natively; returns (repo, read-only root)."""
+def _write_native_store(path, *, leading=(), constant=None):
+    """Committed local icechunk repo with lat/lon (2-D) and sst of shape `leading + swath`; returns (repo, root)."""
     import icechunk
     import zarr
 
     lat, lon = swath_grid()
-    sst = (np.arange(lat.size, dtype=np.int16) % 3000).reshape(lat.shape)
-    sst[:3, :3] = -32768  # a few fill pixels
-    repo = icechunk.Repository.create(icechunk.local_filesystem_storage(str(tmp_path / "repo")))
+    if constant is None:
+        sst = (np.arange(lat.size, dtype=np.int16) % 3000).reshape(lat.shape)
+        sst[:3, :3] = -32768  # a few fill pixels
+    else:
+        sst = np.full(lat.shape, constant, dtype=np.int16)
+    repo = icechunk.Repository.create(icechunk.local_filesystem_storage(str(path / "repo")))
     session = repo.writable_session("main")
     root = zarr.group(store=session.store, overwrite=True)
     for name, arr in (("lat", lat), ("lon", lon)):
         z = root.create_array(name, shape=arr.shape, chunks=SWATH_CHUNK, dtype="f8")
         z[:] = arr
-    z = root.create_array("sea_surface_temperature", shape=sst.shape, chunks=SWATH_CHUNK, dtype="i2",
-                          fill_value=-32768)
-    z[:] = sst
+    z = root.create_array("sea_surface_temperature", shape=(*leading, *sst.shape), chunks=(*leading, *SWATH_CHUNK),
+                          dtype="i2", fill_value=-32768)
+    z[...] = sst.reshape(*leading, *sst.shape)
     session.commit("native swath")
     return repo, zarr.open_group(repo.readonly_session("main").store, mode="r")
+
+
+@pytest.fixture
+def native_store(tmp_path):
+    """Committed local icechunk repo with lat/lon/sst written natively; returns (repo, read-only root)."""
+    return _write_native_store(tmp_path)
+
+
+@pytest.fixture
+def native_store_constant(tmp_path):
+    """As `native_store` but sst is all zeros, so stored chunks are far smaller than their decoded size."""
+    return _write_native_store(tmp_path, constant=0)
+
+
+@pytest.fixture
+def native_store_l2p(tmp_path):
+    """As `native_store` but sst is (time=1, nj, ni) with chunks (1, cj, ci), like real L2P granules."""
+    return _write_native_store(tmp_path, leading=(1,))
 
 
 def pytest_collection_modifyitems(config, items):
