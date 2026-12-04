@@ -110,6 +110,19 @@ def test_open_repo_with_token_never_persists_it(tmp_path):
     assert "Authorization" not in repr(reopened.config.get_virtual_chunk_container(demo_store.PODAAC_HTTPS))
 
 
+def test_committing_through_a_token_opened_repo_never_persists_the_token(tmp_path):
+    demo_store.create_repo(tmp_path / "r")
+    repo = demo_store.open_repo(tmp_path / "r", token="SECRET-TOKEN")
+    session = repo.writable_session("main")
+    root = zarr.group(store=session.store, overwrite=True)
+    root.create_array("x", shape=(4,), chunks=(2,), dtype="i2")[:] = np.arange(4, dtype="i2")
+    session.commit("write with token-opened repo")
+    on_disk = b"".join(p.read_bytes() for p in (tmp_path / "r").rglob("*") if p.is_file())
+    assert len(on_disk) > 0 and b"SECRET-TOKEN" not in on_disk
+    reopened = demo_store.open_repo(tmp_path / "r")
+    assert "Authorization" not in repr(reopened.config.get_virtual_chunk_container(demo_store.PODAAC_HTTPS))
+
+
 def test_open_repo_with_token_refuses_repo_without_container(tmp_path):
     import icechunk
     icechunk.Repository.create(icechunk.local_filesystem_storage(str(tmp_path / "plain")))
