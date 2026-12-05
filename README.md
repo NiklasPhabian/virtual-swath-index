@@ -97,5 +97,37 @@ physical chunks, with per-chunk observation-time bounds derived from
 `time + sst_dtime`. The versioned collection index records granule paths,
 conservative time bounds, and flattened spatial summaries; it does not
 duplicate source byte references. The granules, covers, and index are
-published in one Icechunk commit. This increment does not yet run collection
-queries. NASA source access needs Earthdata Login as described above.
+published in one Icechunk commit. Collection queries are described below.
+NASA source access needs Earthdata Login as described above.
+
+## Query the collection
+
+```bash
+.venv/bin/python -m virtualizarr_dggs.demo query \
+  --repo ./sst-collection \
+  --region lat1,lon1,lat2,lon2,lat3,lon3,lat4,lon4 \
+  --start 2024-06-15T00:00:00Z \
+  --end 2024-06-15T00:10:30Z \
+  --region-level 12 --pixel-level 13
+```
+
+The collection query first rejects granules outside the inclusive UTC interval
+and spatial index, then rejects source chunks outside both predicates, reads
+the selected physical chunks, and locally filters fills and observation times.
+Spatial membership uses the selected STARE pixel-footprint level, so it is an
+DGGS-cell approximation to the polygon rather than exact polygon membership.
+It returns a flat table with producer granule ID,
+source row/column, coordinates, observation time, raw SST, and optional quality
+information. SST remains raw by default; `--decode` applies scale_factor and
+add_offset, and `--filter-valid-range` excludes values outside valid_range.
+
+## Walk through the spatial index
+
+Install the notebook dependencies with `.venv/bin/pip install -e ".[notebook]"`,
+then start `.venv/bin/jupyter notebook` and open
+`notebooks/chunk-covers.ipynb`. The notebook runs offline on a synthetic swath
+and optionally opens an existing real-data demo store. It shows where covers
+live, how queries select chunks, and what smaller physical chunks can change.
+For the real-data section, install `.[demo]` too and set
+`MODIS_ICECHUNK_REPO` to the path of a previously built demo store before
+starting Jupyter. Reading the referenced NASA data requires Earthdata login.

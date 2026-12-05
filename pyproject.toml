@@ -12,6 +12,7 @@ dependencies = ["numpy>=2", "zarr>=3.1", "icechunk>=2"]
 [project.optional-dependencies]
 test = ["pytest", "hypothesis>=6"]
 demo = ["earthaccess>=0.19", "virtualizarr>=2", "xarray"]
+notebook = ["matplotlib", "jupyter", "nbclient"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

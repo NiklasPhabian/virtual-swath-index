@@ -98,3 +98,13 @@ def pixels_in_region(lat: np.ndarray, lon: np.ndarray, region: np.ndarray, *, sc
     cells = scheme.cells(lat[valid], lon[valid], level)
     out[valid] = spans.intersects_each_distinct(region, scheme.spans(cells))
     return out
+
+
+def run_collection_query(*args, **kwargs):
+    """Run the collection-level demo query without moving collection semantics into chunk algebra."""
+    from .demo.query import run_collection_query as run_demo_collection_query
+
+    return run_demo_collection_query(*args, **kwargs)
+
+
+query_collection = run_collection_query

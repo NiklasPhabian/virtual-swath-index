@@ -175,6 +175,7 @@ def open_virtual(ref: GranuleRef) -> xr.Dataset:
     if not granules:
         raise LookupError(f"CMR returned no granule named {ref.name} in {ref.short_name}")
     with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
         warnings.simplefilter("error", UserWarning)
         return earthaccess.virtualize(
             granules, access="indirect", parser="DMRPPParser", parallel=False

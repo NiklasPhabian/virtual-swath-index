@@ -201,10 +201,11 @@ def test_build_collection_store_preserves_granule_groups_and_ordered_metadata(tm
     datasets["g2"]["sst_dtime"].data[...] = -32768
     path = tmp_path / "collection"
 
-    report = demo_store.build_collection_store(
-        path, _collection_refs(names), open_fn=lambda ref: datasets[ref.name],
-        scheme=stare, level=8, dilation_level=11,
-    )
+    with pytest.warns(UserWarning, match="entirely non-virtual"):
+        report = demo_store.build_collection_store(
+            path, _collection_refs(names), open_fn=lambda ref: datasets[ref.name],
+            scheme=stare, level=8, dilation_level=11,
+        )
 
     root = zarr.open_group(demo_store.open_repo(path).readonly_session("main").store, mode="r")
     index = root["collection/index"]

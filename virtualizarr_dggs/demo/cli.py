@@ -10,7 +10,12 @@ import zarr
 
 from ..query import read_geolocation
 from . import inputs
-from .query import format_query_report, run_query
+from .query import (
+    format_collection_query_report,
+    format_query_report,
+    run_collection_query,
+    run_query,
+)
 from .store import build_collection_store, build_store, declares_podaac_container, open_repo
 
 SHORT_NAME = "MODIS_A-JPL-L2P-v2019.0"
@@ -101,6 +106,36 @@ def _query(args) -> int:
     if declares_podaac_container(repo):  # only virtual repos need (and may trigger a login for) a token
         repo = open_repo(args.repo, token=edl_token())
     root = zarr.open_group(repo.readonly_session("main").store, mode="r")
+    if "collection" in root:
+        if args.region is None:
+            granule_ids = list(root["collection/index/granule_id"][:])
+            if not granule_ids:
+                print("no granules in collection", file=sys.stderr)
+                return 2
+            first_path = str(root["collection/index/group_path"][0])
+            rlat, rlon = default_region(
+                read_geolocation(root[f"{first_path}/lat"]),
+                read_geolocation(root[f"{first_path}/lon"]),
+            )
+        else:
+            rlat, rlon = args.region
+        result = run_collection_query(
+            root,
+            rlat,
+            rlon,
+            start=args.start,
+            end=args.end,
+            scheme=_scheme(),
+            region_level=args.region_level,
+            pixel_level=args.pixel_level,
+            array=args.array,
+            decode=args.decode,
+            filter_valid_range=args.filter_valid_range,
+        )
+        print("\n".join(format_collection_query_report(result)))
+        for granule_id in result.granule_ids:
+            print(f"granule: {granule_id}")
+        return 0 if result.false_negatives == 0 else 1
     if args.region:
         rlat, rlon = args.region
     else:
@@ -138,6 +173,11 @@ def main(argv: list[str] | None = None) -> int:
     qp.add_argument("--region", type=_parse_region, default=None, help="lat,lon,lat,lon,... (CCW ring)")
     qp.add_argument("--region-level", type=int, default=12)
     qp.add_argument("--pixel-level", type=int, default=13)
+    qp.add_argument("--start", default=None, help="UTC collection observation-time start")
+    qp.add_argument("--end", default=None, help="UTC collection observation-time end")
+    qp.add_argument("--decode", action="store_true", help="apply SST scale_factor/add_offset")
+    qp.add_argument("--filter-valid-range", action="store_true",
+                    help="exclude SST values outside the declared valid_range")
     qp.set_defaults(fn=_query)
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] not in {"inputs", "build", "collection-build", "query", "-h", "--help"}:

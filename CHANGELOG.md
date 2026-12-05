@@ -5,6 +5,44 @@ tests missed them.
 
 ## Unreleased
 
+### Collection query
+
+#### Added
+- Collection-wide region/time queries now use the native granule index and
+  per-chunk observation-time bounds to reject granules and source chunks before
+  reading data. Selected chunks are locally filtered by STARE-cell spatial,
+  observation-time, fill, and SST predicates and returned as a flat table with
+  granule, source-pixel, coordinate, and observation-time provenance. STARE-cell
+  spatial membership is explicitly an approximation, not exact polygon
+  membership. SST is raw by default, with explicit decode and valid-range
+  options. The demo CLI dispatches collection stores through the existing
+  `query` subcommand.
+
+#### Fixed
+- Collection queries read the full latitude, longitude, and observation-time
+  arrays before filtering, and the collection false-negative field was
+  computed only after granule/chunk pruning with the same STARE predicate.
+  Selected-chunk reads now replace full-array reads, runtime layout mismatches
+  fail explicitly, and collection false negatives are labeled as not
+  independently verified instead of being presented as measured zero. Found
+  while re-evaluating the collection query; the existing collection test
+  asserted literal returned observations but did not instrument array selections
+  or run an independent full-data geographic/time oracle.
+
+#### Real collection verification
+- The fixed three-GHRSST granule collection built into one Icechunk snapshot
+  in 101.29 seconds with 356,388 KB peak RSS. A real region/time query for
+  `2024-06-15T00:00:00Z` through `2024-06-15T00:10:30Z` considered 1 granule,
+  selected 1 granule and 2 of 4 source chunks, returned 187 observations, and
+  took 24.06 seconds. An independent full-data exact-polygon oracle expected
+  160 observations and found zero false negatives; 27 STARE approximation
+  extras are over-fetch, not missing observations. The query issued chunk-only
+  reads across SST, `sst_dtime`, latitude and longitude, and fetched 9,162,715
+  bytes of virtual source chunks by manifest length. The local Icechunk
+  snapshot was 393,216 bytes. CMR discovery found 331 distinct granules for
+  one day and 1,331 for four days; these inventories were not built, and
+  broader source-layout and network scaling remain unverified.
+
 ### Real MODIS verification
 
 #### Fixed

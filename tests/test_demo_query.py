@@ -152,6 +152,290 @@ def test_format_query_report_mentions_every_number():
         assert token in text, token
 
 
+def _write_collection_granule(root, granule_id, lat, lon, sst, dtime, *, reference_ns,
+                              granule_time_bounds, stare):
+    group = root.create_group(f"granules/{granule_id}")
+    group.create_array("lat", data=np.asarray(lat, dtype=np.float32), chunks=lat.shape)
+    group.create_array("lon", data=np.asarray(lon, dtype=np.float32), chunks=lon.shape)
+    shape = (1, *lat.shape)
+    group.create_array(ARR, data=np.asarray(sst, dtype=np.int16).reshape(shape),
+                       chunks=(1, *lat.shape), overwrite=True)
+    dtime_array = group.create_array(
+        "sst_dtime", data=np.asarray(dtime, dtype=np.int16).reshape(shape),
+        chunks=(1, *lat.shape),
+    )
+    dtime_array.attrs["units"] = "seconds"
+    dtime_array.attrs["_FillValue"] = -32768
+    sst_array = group[ARR]
+    sst_array.attrs["_FillValue"] = -32768
+    sst_array.attrs["scale_factor"] = 0.5
+    sst_array.attrs["add_offset"] = 0.0
+    group.attrs["reference_time_ns"] = int(reference_ns)
+    covers, _ = demo_store.add_covers(
+        group, scheme=stare, level=11, dilation_level=13,
+        arrays=(ARR, "sst_dtime"),
+    )
+    bounds = np.empty((covers.meta.n_chunks(), 2), dtype=np.int64)
+    for k in range(covers.meta.n_chunks()):
+        raw = np.asarray(dtime_array[covers.meta.full_chunk_slice(k)])
+        valid = np.isfinite(raw) & (raw != -32768)
+        if valid.any():
+            ns = np.rint(raw[valid].astype(np.float64) * 1_000_000_000)
+            bounds[k] = (reference_ns + int(ns.min()), reference_ns + int(ns.max()))
+        else:
+            bounds[k] = (np.iinfo(np.int64).max, np.iinfo(np.int64).min)
+    cover_group = group["dggs_chunk_covers/g0"]
+    cover_group.create_array("time_bounds_ns", data=bounds, chunks=bounds.shape, overwrite=True)
+    return granule_time_bounds
+
+
+def test_run_collection_query_rejects_granule_and_returns_exact_observations(tmp_path, stare):
+    root = zarr.group(store=tmp_path / "collection.zarr", overwrite=True)
+    reference_ns = np.datetime64("2024-06-15T00:00:00", "ns").astype(np.int64)
+
+    lat0 = np.array([[30.0, 30.01], [29.99, 29.98]], dtype=np.float32)
+    lon0 = np.array([[-120.0, -119.99], [-119.98, -119.97]], dtype=np.float32)
+    sst0 = np.array([[290, 291], [292, -32768]], dtype=np.int16)
+    dtime0 = np.array([[0, 1], [1, -32768]], dtype=np.int16)
+    _write_collection_granule(
+        root, "g0", lat0, lon0, sst0, dtime0,
+        reference_ns=reference_ns,
+        granule_time_bounds=(reference_ns, reference_ns + 2_000_000_000),
+        stare=stare,
+    )
+
+    lat1 = np.array([[50.0, 50.01]], dtype=np.float32)
+    lon1 = np.array([[10.0, 10.01]], dtype=np.float32)
+    sst1 = np.array([[300, 301]], dtype=np.int16)
+    dtime1 = np.array([[1, 2]], dtype=np.int16)
+    _write_collection_granule(
+        root, "g1", lat1, lon1, sst1, dtime1,
+        reference_ns=reference_ns,
+        granule_time_bounds=(reference_ns, reference_ns + 2_000_000_000),
+        stare=stare,
+    )
+
+    index = root.create_group("collection").create_group("index")
+    index.attrs["version"] = "2"
+    index.attrs["spatial_summary"] = {"scheme": "stare", "position_encoding": "sid_span_v1"}
+    index.create_array("granule_id", data=np.asarray(["g0", "g1"], dtype=str), chunks=(2,))
+    index.create_array("group_path", data=np.asarray(["granules/g0", "granules/g1"], dtype=str), chunks=(2,))
+    index.create_array("reference_time_ns", data=np.asarray([reference_ns, reference_ns], dtype=np.int64), chunks=(2,))
+    index.create_array(
+        "granule_observation_time_bounds_ns",
+        data=np.asarray([[reference_ns, reference_ns + 2_000_000_000],
+                         [reference_ns, reference_ns + 2_000_000_000]], dtype=np.int64),
+        chunks=(2, 2),
+    )
+
+    region_lat = np.array([29.97, 29.97, 30.02, 30.02])
+    region_lon = np.array([-120.02, -119.96, -119.96, -120.02])
+    result = demo_query.run_collection_query(
+        root,
+        region_lat,
+        region_lon,
+        start_ns=reference_ns,
+        end_ns=reference_ns + 1_500_000_000,
+        scheme=stare,
+        region_level=11,
+        pixel_level=13,
+        array=ARR,
+    )
+
+    assert tuple(result.granule_ids) == ("g0",)
+    assert result.n_granules_considered == 2
+    assert result.n_observations == 3
+    np.testing.assert_array_equal(result.sea_surface_temperature, np.array([290, 291, 292], dtype=np.float64))
+    np.testing.assert_array_equal(result.source_i, np.array([0, 0, 1], dtype=np.int64))
+    np.testing.assert_array_equal(result.source_j, np.array([0, 1, 0], dtype=np.int64))
+    np.testing.assert_array_equal(
+        result.observation_time_ns,
+        np.array([reference_ns, reference_ns + 1_000_000_000, reference_ns + 1_000_000_000], dtype=np.int64),
+    )
+
+    decoded = demo_query.run_collection_query(
+        root,
+        region_lat,
+        region_lon,
+        start_ns=reference_ns,
+        end_ns=reference_ns + 1_500_000_000,
+        scheme=stare,
+        region_level=11,
+        pixel_level=13,
+        array=ARR,
+        decode_sst=True,
+    )
+    np.testing.assert_array_equal(decoded.sst_raw, np.array([290, 291, 292], dtype=np.float64))
+    np.testing.assert_array_equal(
+        decoded.sea_surface_temperature,
+        np.array([145, 145.5, 146], dtype=np.float64),
+    )
+
+
+def test_run_collection_query_reads_only_selected_source_chunks(tmp_path, stare, monkeypatch):
+    root = zarr.group(store=tmp_path / "selected-chunks.zarr", overwrite=True)
+    reference_ns = np.datetime64("2024-06-15T00:00:00", "ns").astype(np.int64)
+    lat = np.array([[30.0, 30.01], [29.99, 29.98]], dtype=np.float32)
+    lon = np.array([[-120.0, -119.99], [-119.98, -119.97]], dtype=np.float32)
+    sst = np.array([[290, 291], [292, -32768]], dtype=np.int16)
+    dtime = np.array([[0, 1], [1, -32768]], dtype=np.int16)
+    _write_collection_granule(
+        root, "g0", lat, lon, sst, dtime,
+        reference_ns=reference_ns,
+        granule_time_bounds=(reference_ns, reference_ns + 1_000_000_000),
+        stare=stare,
+    )
+    index = root.create_group("collection").create_group("index")
+    index.attrs["version"] = "2"
+    index.attrs["spatial_summary"] = {"scheme": "stare", "position_encoding": "sid_span_v1"}
+    index.create_array("granule_id", data=np.asarray(["g0"], dtype=str), chunks=(1,))
+    index.create_array("group_path", data=np.asarray(["granules/g0"], dtype=str), chunks=(1,))
+    index.create_array(
+        "granule_observation_time_bounds_ns",
+        data=np.asarray([[reference_ns, reference_ns + 1_000_000_000]], dtype=np.int64),
+        chunks=(1, 2),
+    )
+
+    from zarr.core.array import Array
+
+    original_getitem = Array.__getitem__
+    reads = []
+
+    def tracked_getitem(self, selection):
+        reads.append((str(self.path), selection))
+        return original_getitem(self, selection)
+
+    monkeypatch.setattr(Array, "__getitem__", tracked_getitem)
+
+    demo_query.run_collection_query(
+        root,
+        np.array([29.97, 29.97, 30.02, 30.02]),
+        np.array([-120.02, -119.96, -119.96, -120.02]),
+        start_ns=reference_ns,
+        end_ns=reference_ns,
+        scheme=stare,
+        region_level=11,
+        pixel_level=13,
+        array=ARR,
+    )
+
+    target_paths = {
+        "granules/g0/lat",
+        "granules/g0/lon",
+        "granules/g0/sst_dtime",
+        f"granules/g0/{ARR}",
+    }
+    target_reads = [selection for path, selection in reads if path in target_paths]
+    assert target_reads
+    assert all(selection is not Ellipsis for selection in target_reads)
+    assert all(selection != slice(None) for selection in target_reads)
+
+
+def test_run_collection_query_matches_independent_full_data_geographic_and_time_scan(tmp_path, stare):
+    root = zarr.group(store=tmp_path / "collection-oracle.zarr", overwrite=True)
+    reference_ns = np.datetime64("2024-06-15T00:00:00", "ns").astype(np.int64)
+    lat = np.array([[30.0, 30.01], [29.99, 29.98]], dtype=np.float32)
+    lon = np.array([[-120.0, -119.99], [-119.98, -119.97]], dtype=np.float32)
+    sst = np.array([[290, 291], [292, -32768]], dtype=np.int16)
+    dtime = np.array([[0, 1], [1, -32768]], dtype=np.int16)
+    _write_collection_granule(
+        root, "g0", lat, lon, sst, dtime,
+        reference_ns=reference_ns,
+        granule_time_bounds=(reference_ns, reference_ns + 1_000_000_000),
+        stare=stare,
+    )
+    index = root.create_group("collection").create_group("index")
+    index.attrs["version"] = "2"
+    index.attrs["spatial_summary"] = {"scheme": "stare", "position_encoding": "sid_span_v1"}
+    index.create_array("granule_id", data=np.asarray(["g0"], dtype=str), chunks=(1,))
+    index.create_array("group_path", data=np.asarray(["granules/g0"], dtype=str), chunks=(1,))
+    index.create_array(
+        "granule_observation_time_bounds_ns",
+        data=np.asarray([[reference_ns, reference_ns + 1_000_000_000]], dtype=np.int64),
+        chunks=(1, 2),
+    )
+    region_lat = np.array([29.97, 29.97, 30.02, 30.02])
+    region_lon = np.array([-120.02, -119.96, -119.96, -120.02])
+
+    def point_in_ring(point_lat, point_lon):
+        inside = False
+        for (lat_a, lon_a), (lat_b, lon_b) in zip(
+            zip(region_lat, region_lon, strict=True),
+            zip(np.roll(region_lat, -1), np.roll(region_lon, -1), strict=True),
+        ):
+            if (lon_a > point_lon) != (lon_b > point_lon):
+                crossing_lat = lat_a + (point_lon - lon_a) * (lat_b - lat_a) / (lon_b - lon_a)
+                if point_lat < crossing_lat:
+                    inside = not inside
+        return inside
+
+    start_ns = reference_ns
+    end_ns = reference_ns + 1_000_000_000
+    expected = []
+    for i in range(lat.shape[0]):
+        for j in range(lon.shape[1]):
+            if sst[i, j] == -32768 or dtime[i, j] == -32768:
+                continue
+            observation_ns = reference_ns + int(dtime[i, j]) * 1_000_000_000
+            if point_in_ring(float(lat[i, j]), float(lon[i, j])) and start_ns <= observation_ns <= end_ns:
+                expected.append((i, j, int(sst[i, j]), int(observation_ns)))
+
+    result = demo_query.run_collection_query(
+        root,
+        region_lat,
+        region_lon,
+        start_ns=start_ns,
+        end_ns=end_ns,
+        scheme=stare,
+        region_level=11,
+        pixel_level=13,
+        array=ARR,
+    )
+    observed = list(zip(result.source_i.tolist(), result.source_j.tolist(),
+                        result.sst_raw.astype(np.int64).tolist(),
+                        result.observation_time_ns.tolist(), strict=True))
+    assert observed == expected
+
+
+def test_run_collection_query_rejects_mismatched_geolocation_chunks(tmp_path, stare):
+    root = zarr.group(store=tmp_path / "mismatched-layout.zarr", overwrite=True)
+    reference_ns = np.datetime64("2024-06-15T00:00:00", "ns").astype(np.int64)
+    lat = np.array([[30.0, 30.01], [29.99, 29.98]], dtype=np.float32)
+    lon = np.array([[-120.0, -119.99], [-119.98, -119.97]], dtype=np.float32)
+    sst = np.array([[290, 291], [292, -32768]], dtype=np.int16)
+    dtime = np.array([[0, 1], [1, -32768]], dtype=np.int16)
+    _write_collection_granule(
+        root, "g0", lat, lon, sst, dtime,
+        reference_ns=reference_ns,
+        granule_time_bounds=(reference_ns, reference_ns + 1_000_000_000),
+        stare=stare,
+    )
+    group = root["granules/g0"]
+    del group["lat"]
+    group.create_array("lat", data=lat, chunks=(1, 1))
+    index = root.create_group("collection").create_group("index")
+    index.attrs["version"] = "2"
+    index.attrs["spatial_summary"] = {"scheme": "stare", "position_encoding": "sid_span_v1"}
+    index.create_array("granule_id", data=np.asarray(["g0"], dtype=str), chunks=(1,))
+    index.create_array("group_path", data=np.asarray(["granules/g0"], dtype=str), chunks=(1,))
+    index.create_array(
+        "granule_observation_time_bounds_ns",
+        data=np.asarray([[reference_ns, reference_ns + 1_000_000_000]], dtype=np.int64),
+        chunks=(1, 2),
+    )
+
+    with pytest.raises(demo_query.ConventionError, match="lat.*shape/chunks"):
+        demo_query.run_collection_query(
+            root,
+            np.array([29.97, 29.97, 30.02, 30.02]),
+            np.array([-120.02, -119.96, -119.96, -120.02]),
+            scheme=stare,
+            region_level=11,
+            pixel_level=13,
+            array=ARR,
+        )
+
+
 def test_default_region_is_a_box_around_the_central_valid_pixel():
     lat = np.full((5, 7), np.nan)
     lon = np.full((5, 7), np.nan)
@@ -346,3 +630,116 @@ def test_collection_build_persists_three_real_granules(tmp_path):
         np.testing.assert_array_equal(chunk_time_bounds, expected_bounds)
         span_start, span_stop = index["granule_span_offsets"][granule_index:granule_index + 2]
         np.testing.assert_array_equal(index["granule_spans"][span_start:span_stop], covers.extent)
+
+
+@pytest.mark.network
+def test_collection_query_real_three_granules_has_zero_exact_polygon_false_negatives(tmp_path, monkeypatch):
+    from virtualizarr_dggs.demo.inputs import find_demo_collection
+    from zarr.core.array import Array
+
+    refs = find_demo_collection()
+    token = cli.edl_token()
+    path = tmp_path / "collection-query"
+    demo_store.build_collection_store(
+        path,
+        refs,
+        token=token,
+        scheme=cli._scheme(),
+        level=10,
+        dilation_level=13,
+    )
+    root = zarr.open_group(
+        demo_store.open_repo(path, token=token).readonly_session("main").store,
+        mode="r",
+    )
+
+    ring_lat = np.array([-27.835845947265625, -27.835845947265625,
+                         -23.835845947265625, -23.835845947265625])
+    ring_lon = np.array([14.069015502929688, 18.069015502929688,
+                         18.069015502929688, 14.069015502929688])
+    start_ns = np.datetime64("2024-06-15T00:00:00", "ns").astype(np.int64)
+    end_ns = np.datetime64("2024-06-15T00:10:30", "ns").astype(np.int64)
+
+    original_getitem = Array.__getitem__
+    reads = []
+
+    def tracked_getitem(self, selection):
+        reads.append((str(self.path), selection))
+        return original_getitem(self, selection)
+
+    monkeypatch.setattr(Array, "__getitem__", tracked_getitem)
+    try:
+        result = demo_query.run_collection_query(
+            root,
+            ring_lat,
+            ring_lon,
+            start_ns=int(start_ns),
+            end_ns=int(end_ns),
+            scheme=cli._scheme(),
+            region_level=12,
+            pixel_level=13,
+            array=ARR,
+        )
+    finally:
+        monkeypatch.setattr(Array, "__getitem__", original_getitem)
+
+    target_paths = {
+        f"{path_name}/{name}"
+        for path_name in root["collection/index/group_path"][:].astype(str)
+        for name in ("lat", "lon", "sst_dtime", ARR)
+    }
+    selected_reads = [(path, selection) for path, selection in reads if path in target_paths]
+    assert selected_reads
+    assert all(selection is not Ellipsis for _, selection in selected_reads)
+    assert all(selection != slice(None) for _, selection in selected_reads)
+
+    def point_in_ring(lat, lon):
+        inside = False
+        for (lat_a, lon_a), (lat_b, lon_b) in zip(
+            zip(ring_lat, ring_lon, strict=True),
+            zip(np.roll(ring_lat, -1), np.roll(ring_lon, -1), strict=True),
+        ):
+            if (lon_a > lon) != (lon_b > lon):
+                crossing_lat = lat_a + (lon - lon_a) * (lat_b - lat_a) / (lon_b - lon_a)
+                if lat < crossing_lat:
+                    inside = not inside
+        return inside
+
+    expected = set()
+    index = root["collection/index"]
+    ids = index["granule_id"][:].astype(str)
+    paths = index["group_path"][:].astype(str)
+    for granule_id, group_path in zip(ids, paths, strict=True):
+        group = root[str(group_path)]
+        lat = np.asarray(group["lat"][:], dtype=np.float64)
+        lon = np.asarray(group["lon"][:], dtype=np.float64)
+        sst = np.asarray(group[ARR][:])
+        dtime = np.asarray(group["sst_dtime"][:])
+        reference_ns = int(group.attrs["reference_time_ns"])
+        sst_fill = group[ARR].attrs["_FillValue"]
+        dtime_fill = group["sst_dtime"].attrs["_FillValue"]
+        for i in range(sst.shape[-2]):
+            for j in range(sst.shape[-1]):
+                if not np.isfinite(lat[i, j]) or not np.isfinite(lon[i, j]):
+                    continue
+                if sst[0, i, j] == sst_fill or dtime[0, i, j] == dtime_fill:
+                    continue
+                observation_ns = reference_ns + int(dtime[0, i, j]) * 1_000_000_000
+                if (start_ns <= observation_ns <= end_ns
+                        and point_in_ring(float(lat[i, j]), float(lon[i, j]))):
+                    expected.add((str(granule_id), i, j))
+
+    observed = {
+        (str(granule_id), int(i), int(j))
+        for granule_id, i, j in zip(
+            result.producer_granule_id,
+            result.source_i,
+            result.source_j,
+            strict=True,
+        )
+    }
+    assert len(expected - observed) == 0
+    assert result.n_granules_considered == 1
+    assert result.n_granules_selected == 1
+    assert result.n_chunks_total == 4
+    assert result.n_chunks_selected == 2
