@@ -26,6 +26,12 @@ tests missed them.
   The README and standalone slide deck reuse the same figure.
 
 #### Changed
+- Added a strict `VDGGS_REQUIRE_RUSTSTARE=1` oracle-test mode, explicit
+  `ChunkCoverMeta` unhashability, a `ChunkCovers.write` array/group collision
+  guard, and two-commit multi-granule Icechunk round-trip coverage. The
+  `intersecting` implementation-detail test was replaced by a brute-force
+  behavioral comparison; no `chunk_slices` helper was added because no
+  repeated call-site need exists.
 - The README now names RustSTARE commit `ffebe13` or later as the minimum
   revision for the STARE backend.
 - Collection query planning validates packed `sst_dtime` and chunk-cover
