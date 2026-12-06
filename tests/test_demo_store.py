@@ -346,6 +346,158 @@ def test_collection_checkpoint_resumes_after_partial_granule_failure(tmp_path, s
         assert ChunkCovers.open(root[f"granules/{name}"], ARR).meta.scheme == "stare"
 
 
+@pytest.mark.parametrize("failure", ["reset", "unreachable", "timeout"])
+def test_collection_retries_source_reads_without_duplicating_checkpointed_granules(tmp_path, stare, monkeypatch, failure):
+    import errno
+    import icechunk
+
+    refs = _collection_refs(("g0", "g1", "g2"))
+    network_errors = {
+        "reset": icechunk.StorageError(
+            "error fetching virtual reference: Generic HTTP error: connection error: Connection reset by peer "
+            "(os error 104)"
+        ),
+        "unreachable": OSError(errno.ENETUNREACH, "Network is unreachable"),
+        "timeout": TimeoutError("source read timed out"),
+    }
+    failures = {
+        "granules/g1/lat": [network_errors[failure]],
+        "granules/g1/sst_dtime": [
+            icechunk.StorageError("error fetching virtual reference: Server returned non-2xx status code: "
+                                  "403 Forbidden")
+        ],
+    }
+    original_get = zarr.Array.__getitem__
+    reads, delays, opened = [], [], []
+
+    def flaky_get(array, selection):
+        if array.path in failures:
+            reads.append(array.path)
+            if failures[array.path]:
+                raise failures[array.path].pop()
+        return original_get(array, selection)
+
+    def open_one(ref):
+        opened.append(ref.name)
+        return _collection_dataset("2024-06-15T00:00:00", (4, 6))
+
+    monkeypatch.setattr(zarr.Array, "__getitem__", flaky_get)
+    monkeypatch.setattr(demo_store.time, "sleep", delays.append)
+    with pytest.warns(UserWarning, match="entirely non-virtual"):
+        demo_store.build_collection_store(
+            tmp_path / "collection", refs, open_fn=open_one, scheme=stare, level=8, dilation_level=11,
+            checkpoint_path=tmp_path / "checkpoint", checkpoint_every=1,
+        )
+    root = zarr.open_group(demo_store.open_repo(tmp_path / "collection").readonly_session("main").store, mode="r")
+    assert list(root["collection/index/granule_id"][:]) == ["g0", "g1", "g2"]
+    assert opened == ["g0", "g1", "g2"]
+    assert reads.count("granules/g1/lat") == 2
+    assert reads.count("granules/g1/sst_dtime") >= 2
+    assert len(delays) == 2 and all(delay > 0 for delay in delays)
+
+
+def test_collection_retries_reference_time_read(tmp_path, stare, monkeypatch):
+    import xarray as xr
+
+    original_values = xr.DataArray.values
+    reads = []
+
+    def flaky_values(array):
+        if array.name == "time":
+            reads.append(array.name)
+            if len(reads) == 1:
+                raise TimeoutError("source read timed out")
+        return original_values.fget(array)
+
+    monkeypatch.setattr(xr.DataArray, "values", property(flaky_values, original_values.fset))
+    monkeypatch.setattr(demo_store.time, "sleep", lambda _: None)
+    with pytest.warns(UserWarning, match="entirely non-virtual"):
+        demo_store.build_collection_store(
+            tmp_path / "collection", _collection_refs(("g0",)), scheme=stare,
+            open_fn=lambda _: _collection_dataset("2024-06-15T00:00:00", (4, 6)),
+        )
+    root = zarr.open_group(demo_store.open_repo(tmp_path / "collection").readonly_session("main").store, mode="r")
+    assert len(reads) >= 2
+    assert list(root["collection/index/granule_id"][:]) == ["g0"]
+
+
+@pytest.mark.parametrize(("status", "attempts"), [(403, 3), (429, 3), (503, 3), (401, 1), (404, 1)])
+def test_collection_retry_limits_and_preserves_checkpoint(tmp_path, stare, monkeypatch, status, attempts):
+    import icechunk
+
+    refs = _collection_refs(("g0", "g1"))
+    path, checkpoint = tmp_path / "collection", tmp_path / "checkpoint"
+    original_get = zarr.Array.__getitem__
+    calls, opened, delays, jitter_bounds = [], [], [], []
+
+    def failing_get(array, selection):
+        if array.path == "granules/g1/sst_dtime":
+            calls.append(array.path)
+            raise icechunk.StorageError(
+                f"error fetching virtual reference: Server returned non-2xx status code: {status} error"
+            )
+        return original_get(array, selection)
+
+    def open_one(ref):
+        opened.append(ref.name)
+        return _collection_dataset("2024-06-15T00:00:00", (4, 6))
+
+    def jitter(low, high):
+        jitter_bounds.append((low, high))
+        return 0.75
+
+    monkeypatch.setattr(zarr.Array, "__getitem__", failing_get)
+    monkeypatch.setattr(demo_store.time, "sleep", delays.append)
+    monkeypatch.setattr(demo_store.random, "uniform", jitter)
+    with pytest.warns(UserWarning, match="entirely non-virtual"), pytest.raises(icechunk.StorageError, match=str(status)):
+        demo_store.build_collection_store(
+            path, refs, open_fn=open_one, scheme=stare, level=8, dilation_level=11,
+            checkpoint_path=checkpoint, checkpoint_every=1,
+        )
+    assert len(calls) == attempts
+    assert delays == ([0.75, 1.5] if attempts == 3 else [])
+    assert jitter_bounds == ([(0.5, 1.5)] * 2 if attempts == 3 else [])
+    assert not path.exists() and checkpoint.exists()
+    monkeypatch.setattr(zarr.Array, "__getitem__", original_get)
+    opened.clear()
+    with pytest.warns(UserWarning, match="entirely non-virtual"):
+        demo_store.build_collection_store(
+            path, refs, open_fn=open_one, scheme=stare, level=8, dilation_level=11,
+            checkpoint_path=checkpoint, checkpoint_every=1,
+        )
+    assert opened == ["g1"]
+    root = zarr.open_group(demo_store.open_repo(path).readonly_session("main").store, mode="r")
+    assert list(root["collection/index/granule_id"][:]) == ["g0", "g1"]
+
+
+@pytest.mark.parametrize("failure", ["local-storage", "permission"])
+def test_collection_does_not_retry_other_read_errors(tmp_path, stare, monkeypatch, failure):
+    import icechunk
+
+    errors = {
+        "local-storage": icechunk.StorageError("local storage error: connection reset by peer"),
+        "permission": PermissionError("local permission denied"),
+    }
+    original_get = zarr.Array.__getitem__
+    calls = []
+
+    def failing_get(array, selection):
+        if array.path == "granules/g0/lat":
+            calls.append(array.path)
+            raise errors[failure]
+        return original_get(array, selection)
+
+    monkeypatch.setattr(zarr.Array, "__getitem__", failing_get)
+    monkeypatch.setattr(demo_store.time, "sleep", lambda _: pytest.fail("unexpected retry"))
+    with pytest.warns(UserWarning, match="entirely non-virtual"), pytest.raises(type(errors[failure])):
+        demo_store.build_collection_store(
+            tmp_path / "collection", _collection_refs(("g0",)), scheme=stare,
+            open_fn=lambda _: _collection_dataset("2024-06-15T00:00:00", (4, 6)),
+        )
+    assert len(calls) == 1
+    assert not (tmp_path / "collection").exists()
+
+
 @pytest.mark.parametrize("change", ["order", "source", "level"])
 def test_collection_checkpoint_refuses_changed_build_inputs(tmp_path, stare, change):
     refs = _collection_refs(("g0", "g1"))

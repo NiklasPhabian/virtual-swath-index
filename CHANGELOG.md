@@ -55,6 +55,12 @@ tests missed them.
   choosing an execution mode or following conditional wrappers.
 
 #### Fixed
+- Collection builds stopped on transient source-read failures, including an
+  HTTP 403 that succeeded on a later restart. Found during a checkpointed
+  large-collection build; earlier tests covered manual resume after failure
+  but did not exercise automatic recovery. Source reads now retry recognized
+  transient failures with bounded, jittered backoff; persistent failures still
+  propagate without publishing a partial collection.
 - The showcase query did not demonstrate spatial selection: its two-minute
   window alone excluded all but two of 331 granules, so "2 of 331" was the
   time filter's doing. Found in an independent review that asked what each

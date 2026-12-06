@@ -7,15 +7,19 @@ import re
 import os
 import tempfile
 import ctypes
+import errno
 import hashlib
 import inspect
 import json
+import logging
+import random
 import sys
 from contextlib import contextmanager
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
+from typing import TypeVar
 
 import icechunk
 import numpy as np
@@ -32,6 +36,44 @@ PODAAC_HTTPS = "https://archive.podaac.earthdata.nasa.gov/"
 DEFAULT_COVER_GROUP = "dggs_chunk_covers/g0"
 _TIME_WITHOUT_OBSERVATIONS = TIME_WITHOUT_OBSERVATIONS
 _CHECKPOINT_ATTR = "_vdggs_build_checkpoint"
+_LOGGER = logging.getLogger(__name__)
+_T = TypeVar("_T")
+
+
+def _transient_source_error(error: Exception) -> bool:
+    if isinstance(error, icechunk.StorageError):
+        message = str(error)
+        if not message.startswith("error fetching virtual reference:"):
+            return False
+        match = re.search(r"Server returned non-2xx status code: (\d{3})\b", message)
+        if match:
+            status = int(match.group(1))
+            return status in (403, 429) or 500 <= status <= 599
+        return "Generic HTTP error:" in message and any(
+            phrase in message.lower() for phrase in
+            ("connection reset", "connection aborted", "connection refused", "network is unreachable",
+             "host is unreachable", "timed out")
+        )
+    return isinstance(error, TimeoutError) or (
+        isinstance(error, OSError) and error.errno in {
+            errno.ECONNRESET, errno.ECONNABORTED, errno.ECONNREFUSED, errno.ENETUNREACH,
+            errno.EHOSTUNREACH, errno.ETIMEDOUT,
+        }
+    )
+
+
+def _retry_source_read(read: Callable[[], _T], description: str) -> _T:
+    for attempt in range(1, 3):
+        try:
+            return read()
+        except (icechunk.StorageError, OSError) as exc:
+            if not _transient_source_error(exc):
+                raise
+            delay = 2 ** (attempt - 1) * random.uniform(0.5, 1.5)
+            _LOGGER.warning("Transient error reading %s; retrying after %.1f seconds (attempt %d/3)",
+                            description, delay, attempt + 1)
+            time.sleep(delay)
+    return read()
 
 
 def _publish_checkpoint(source: Path, destination: Path) -> None:
@@ -211,7 +253,7 @@ def _validate_collection_dataset(ref: GranuleRef, vds) -> int:
             if chunk_shapes[name] != sst_chunks[-2:]:
                 raise ConventionError(f"granule {ref.name!r} {name} chunks differ from SST spatial chunks")
 
-    time_values = np.asarray(vds["time"].values)
+    time_values = _retry_source_read(lambda: np.asarray(vds["time"].values), "source reference time")
     if time_values.shape != (1,) or not np.issubdtype(time_values.dtype, np.datetime64):
         raise ConventionError(f"granule {ref.name!r} time must be one UTC datetime64 value")
     reference_time = time_values.astype("datetime64[ns]")
@@ -234,7 +276,9 @@ def _chunk_time_bounds_ns(group: zarr.Group, covers: ChunkCovers, reference_time
     bounds = np.tile(np.asarray(_TIME_WITHOUT_OBSERVATIONS, dtype=np.int64),
                      (covers.meta.n_chunks(), 1))
     for chunk_index in range(covers.meta.n_chunks()):
-        raw = np.asarray(offsets[covers.meta.full_chunk_slice(chunk_index)])
+        raw = _retry_source_read(
+            lambda: np.asarray(offsets[covers.meta.full_chunk_slice(chunk_index)]), "source time offsets"
+        )
         if raw.dtype.kind not in "iuf":
             raise ConventionError(f"{offsets.path!r} contains non-numeric observation-time offsets")
         valid = np.isfinite(raw)
@@ -508,7 +552,8 @@ def add_covers(group: zarr.Group, *, scheme: Scheme, level: int, dilation_level:
                 f"geolocation {name!r} chunks {z.chunks} differ from the data chunks {spatial_chunks}; "
                 f"reading lat/lon on their own chunk grid is not supported")
     t0 = time.perf_counter()
-    lat, lon = read_geolocation(lat_z), read_geolocation(lon_z)
+    lat = _retry_source_read(lambda: read_geolocation(lat_z), "source latitude")
+    lon = _retry_source_read(lambda: read_geolocation(lon_z), "source longitude")
     covers = ChunkCovers.build(lat, lon, chunks, scheme=scheme, level=level, dilation_level=dilation_level,
                                arrays=arrays, geolocation=geolocation)
     covers.write(group, cover_group)
