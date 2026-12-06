@@ -12,13 +12,24 @@ carries a sorted set of `[lo, hi]` intervals on a Discrete Global Grid System
 (DGGS) curve, plus observation-time bounds; a region-and-time query intersects
 these and reads only the source chunks that can contain matches.
 
+![Overlapping swath granules remain separate archival files. A virtual collection stores references and chunk covers; a region and time query selects whole chunks before filtering observations.](docs/images/virtual-swath-overview.svg)
+
+*One queryable collection, not a stitched or regridded mosaic. The geography
+and selection are schematic; covers are conservative under the builder's
+documented assumptions.*
+
+**[View the slides](https://niklasphabian.github.io/virtual-swath-index/slides.html)**
+or open the **[presentation page](https://niklasphabian.github.io/virtual-swath-index/)**.
+
 Start here:
 
 - [Virtual swath walkthrough](docs/virtual-swath-walkthrough.md): the problem
   and mechanism, with a figure.
 - [Technical note](docs/virtual-swath-technical-note.md): design choices,
   measured results, and open integration questions.
-- [Slide deck](docs/virtual-swath-slides.html): the same story as slides.
+- [Slide deck](https://niklasphabian.github.io/virtual-swath-index/slides.html):
+  the same story as browser-ready slides
+  ([downloadable HTML source](docs/virtual-swath-slides.html)).
 - [MODIS query evidence](docs/modis-query-evidence.md): the recorded real
   query, reproduction commands and limitations.
 - [Chunk-covers notebook](notebooks/chunk-covers.ipynb): runs the real query
@@ -302,26 +313,20 @@ options as the query above, with the same defaults.
 
 Install `.venv/bin/pip install -e ".[demo,xarray,notebook]"` and the RustSTARE
 bindings (see Development), then start `.venv/bin/jupyter notebook` and open
-`notebooks/chunk-covers.ipynb`. The mode is chosen with `VDGGS_DEMO_MODE`:
+`notebooks/chunk-covers.ipynb`. Run the shared setup cell, then choose one
+section; there are no mode switches or hidden execution paths:
 
-- `real` (the default): reruns the live collection query against an Icechunk
-  store built with `collection-build` above. Set
-  `VDGGS_COLLECTION_ICECHUNK_REPO` to that store's path; reading the NASA data
-  needs Earthdata credentials (`~/.netrc` or `EARTHDATA_USERNAME`/
-  `EARTHDATA_PASSWORD`) set outside the notebook. The notebook figure shows the
-  9,980 observations of the recorded query: SST decoded to kelvin, with pixels
-  outside the product's valid range drawn grey and no quality screening.
-- `offline`: `VDGGS_DEMO_MODE=offline` must be set explicitly. It runs a
-  synthetic swath with local stores, no network and no credentials.
+- **Live MODIS query:** reruns the collection query against an Icechunk store
+  built with `collection-build` above. Edit `collection_path` in the live
+  section (default `../sst-collection`, relative to the notebook's directory).
+  Reading the NASA data needs Earthdata credentials (`~/.netrc` or
+  `EARTHDATA_USERNAME`/`EARTHDATA_PASSWORD`) set outside the notebook. The
+  notebook figure shows the 9,980 observations of the recorded query: SST
+  decoded to kelvin, with pixels outside the product's valid range drawn grey
+  and no quality screening.
+- **Synthetic walkthrough:** a synthetic swath with local stores, no network
+  and no credentials. Skip the live cells and run this section directly.
 
-For example:
-
-```bash
-VDGGS_DEMO_MODE=offline .venv/bin/jupyter notebook notebooks/chunk-covers.ipynb
-# Or, after building the collection:
-VDGGS_COLLECTION_ICECHUNK_REPO=./sst-collection .venv/bin/jupyter notebook notebooks/chunk-covers.ipynb
-```
-
-Neither mode falls back to the other; a missing prerequisite raises an error
-with setup instructions. The notebook is stored without outputs; the figure is
+Run the cells you want manually; "Run All" is not expected to work without the
+live prerequisites. The notebook is stored without outputs; the figure is
 a static image from the recorded run.

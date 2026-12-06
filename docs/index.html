@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Query virtual satellite swaths by place and time, without rewriting the source archive.">
+  <title>Virtual swath index</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, "Segoe UI", Arial, sans-serif; color: #1b2733; background: #f5f8fc; }
+    body { max-width: 1200px; margin: auto; padding: 48px 24px; line-height: 1.6; }
+    h1 { font-size: clamp(2rem, 5vw, 3.5rem); line-height: 1.15; max-width: 22ch; margin: 12px 0 24px; }
+    .eyebrow { font-weight: 700; color: #41566b; letter-spacing: .05em; }
+    .intro { max-width: 76ch; font-size: 1.15rem; }
+    a { color: #0756a3; text-underline-offset: .15em; }
+    a:focus-visible { outline: 3px solid #a95000; outline-offset: 4px; }
+    nav { display: flex; gap: 12px; flex-wrap: wrap; margin: 28px 0; }
+    nav a { display: inline-block; padding: 12px 20px; border: 1px solid #0756a3; border-radius: 6px; background: #fff; font-weight: 650; }
+    nav .primary { background: #0756a3; color: #fff; }
+    figure { margin: 32px 0; padding: 12px; background: #fff; border: 1px solid #cddbe7; border-radius: 10px; }
+    figure img { width: 100%; height: auto; display: block; }
+    figcaption { color: #41566b; font-size: .95rem; padding: 12px; }
+    .reading { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+    .reading section { border-top: 2px solid #cddbe7; }
+    footer { margin-top: 32px; color: #41566b; font-size: .95rem; }
+    @media (max-width: 600px) { body { padding: 24px 16px; } figure { padding: 0; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="eyebrow">VIRTUAL SWATH INDEX / RESEARCH PROTOTYPE</div>
+    <h1>Find the swath chunks that matter.</h1>
+    <p class="intro">Query satellite observations by place and time without rewriting the archive.
+      Virtual references locate the original bytes; companion spatial covers and time bounds
+      identify the chunks that may contain matching observations.</p>
+    <nav aria-label="Project resources">
+      <a class="primary" href="slides.html">View the slides</a>
+      <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/notebooks/chunk-covers.ipynb">Explore the notebook</a>
+      <a href="https://github.com/NiklasPhabian/virtual-swath-index">Source and setup</a>
+    </nav>
+  </header>
+  <main>
+    <figure>
+      <a href="images/virtual-swath-overview.svg" aria-label="Open the full-size conceptual diagram">
+        <img src="images/virtual-swath-overview.svg" width="1440" height="650" alt="Overlapping swath granules remain separate archival files. A virtual collection holds byte-range references and per-chunk spatial and temporal summaries. A region and time query selects whole chunks, then filters their observations locally.">
+      </a>
+      <figcaption>A queryable collection, not a stitched or regridded mosaic. Geometry and selection
+        are schematic; the covers are conservative under the builder's documented assumptions.</figcaption>
+    </figure>
+    <div class="reading">
+      <section>
+        <h2>The mechanism</h2>
+        <p><a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/virtual-swath-walkthrough.md">Read the visual walkthrough</a>
+          for granules, chunk covers, pruning and observation filtering.</p>
+      </section>
+      <section>
+        <h2>The evidence</h2>
+        <p>A recorded three-granule MODIS query selected 2 of 8 candidate chunks and returned
+          9,980 observations. An independent spherical-polygon oracle found zero misses
+          for that case, with 409 conservative extras.
+          <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md">Parameters, reproduction and caveats</a>.</p>
+      </section>
+      <section>
+        <h2>The design</h2>
+        <p><a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/virtual-swath-technical-note.md">Read the technical note</a>
+          for the implemented architecture and clearly separated future integration ideas.</p>
+      </section>
+    </div>
+  </main>
+  <footer>
+    Current implementation: MODIS SST collection layout, STARE backend, Icechunk storage.
+    Explicit xarray <code>subset(...)</code> plans indexed reads; ordinary
+    <code>.sel()</code> and <code>.where()</code> do not use the index.
+  </footer>
+</body>
+</html>

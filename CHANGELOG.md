@@ -7,7 +7,21 @@ tests missed them.
 
 ### Showcase
 
+#### Added
+- A GitHub Pages presentation site and a conceptual figure showing separate
+  source swaths, their virtual collection, and region/time chunk selection.
+  The README and standalone slide deck reuse the same figure.
+
+#### Changed
+- The notebook now has shared setup followed by separate, straight-line live
+  MODIS and synthetic sections. Run the desired cells manually rather than
+  choosing an execution mode or following conditional wrappers.
+
 #### Fixed
+- Slide documentation links now use public GitHub URLs. Preparing the hosted
+  deck exposed that relative links would point to files absent from the
+  presentation site; earlier checks covered the repository copy, not a
+  separately deployed page.
 - The slide deck did not distinguish explicit indexed `subset` from ordinary
   xarray selection or explain its `matches` mask. A review against the
   technical note found the omission; existing interface tests exercise

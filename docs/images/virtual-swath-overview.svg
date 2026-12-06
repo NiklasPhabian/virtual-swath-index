@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 650" width="1440" height="650" role="img" aria-labelledby="title description">
+  <title id="title">One queryable collection, without stitching swaths into a grid</title>
+  <desc id="description">Three panels. The source archive has three curved, overlapping swath granules, A, B and C, each divided into four physical chunks. A virtual collection retains the separate granules and stores file and byte-range references plus spatial covers and observation-time bounds. A region and time query rejects C by time and highlights one whole chunk in A and one in B. Those chunks are read from the unchanged archive, then filtered locally for matching observations. Geometry and selection are schematic, not a measured result.</desc>
+  <defs>
+    <path id="nw" d="M0 0 Q25 -6 50 -6 L20 140 L-30 140 Q-10 70 0 0Z"/>
+    <path id="ne" d="M50 -6 Q75 -6 100 0 Q90 70 70 140 L20 140Z"/>
+    <path id="sw" d="M-30 140 L20 140 L35 286 Q10 286 -15 280 Q-30 210 -30 140Z"/>
+    <path id="se" d="M20 140 L70 140 Q70 210 85 280 Q60 286 35 286Z"/>
+    <g id="swath" fill="currentColor" stroke="#52657a" stroke-width="1.5">
+      <use href="#nw"/><use href="#ne"/><use href="#sw"/><use href="#se"/>
+    </g>
+    <g id="map">
+      <rect width="410" height="350" rx="10" fill="#f3f8fc" stroke="#cddbe7"/>
+      <g fill="none" stroke="#dbe6ef" stroke-width="1">
+        <path d="M0 88 H410 M0 175 H410 M0 262 H410"/>
+        <path d="M82 0 V350 M164 0 V350 M246 0 V350 M328 0 V350"/>
+      </g>
+      <path d="M0 0 H82 Q58 30 67 58 Q76 79 48 109 Q33 126 36 151 Q17 171 0 177Z" fill="#e0e9dd" stroke="#c1d0bb"/>
+    </g>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" viewBox="0 0 8 8">
+      <path d="M0 0 L8 4 L0 8Z" fill="#41566b"/>
+    </marker>
+    <style>
+      text { font-family: system-ui, "Segoe UI", Arial, sans-serif; fill:#1b2733; }
+      .heading { font-size:26px; font-weight:700; }
+      .label { font-size:21px; }
+      .small { font-size:18px; fill:#4a5a6a; }
+      .strong { font-weight:700; }
+      .a { color:#81b9ed; }
+      .b { color:#f3c477; }
+      .c { color:#b6a4d5; }
+      .muted { color:#e4e9ef; opacity:.65; stroke-dasharray:5 4; }
+    </style>
+  </defs>
+  <rect width="1440" height="650" fill="#fff"/>
+  <text x="720" y="36" text-anchor="middle" class="heading">One queryable collection. No stitched or regridded copy.</text>
+  <text x="24" y="87" class="heading">1  Source archive</text>
+  <text x="514" y="87" class="heading">2  Virtual collection</text>
+  <text x="1004" y="87" class="heading">3  Region + time subset</text>
+
+  <g transform="translate(24 110)">
+    <use href="#map"/>
+    <g transform="translate(86 38) rotate(-18 50 140)"><use href="#swath" class="a"/></g>
+    <g transform="translate(205 18) rotate(25 50 140)"><use href="#swath" class="b" fill-opacity=".72"/></g>
+    <g transform="translate(260 32) rotate(15 50 140)"><use href="#swath" class="c" fill-opacity=".6"/></g>
+    <text x="89" y="38" class="label strong">A</text>
+    <text x="307" y="22" class="label strong">B</text>
+    <text x="349" y="43" class="label strong">C</text>
+  </g>
+  <text x="24" y="491" class="label strong">Each granule has its own coordinates</text>
+  <text x="24" y="518" class="label">and physical chunk boundaries.</text>
+  <text x="24" y="550" class="small">Curved footprints overlap geographically;</text>
+  <text x="24" y="575" class="small">the original archival files stay unchanged.</text>
+
+  <path d="M449 277 H493" fill="none" stroke="#41566b" stroke-width="3" marker-end="url(#arrow)"/>
+  <rect x="514" y="110" width="410" height="350" rx="10" fill="#fbfcfe" stroke="#93a9bf" stroke-width="2" stroke-dasharray="8 5"/>
+  <text x="719" y="145" text-anchor="middle" class="label strong">Granules retain separate arrays</text>
+  <g transform="translate(532 165)">
+    <rect width="374" height="74" rx="8" fill="#fff" stroke="#cddbe7"/>
+    <rect x="12" y="17" width="40" height="40" rx="4" fill="#81b9ed"/>
+    <text x="32" y="45" text-anchor="middle" class="label strong">A</text>
+    <text x="66" y="30" class="label">File + byte-range references</text>
+    <text x="66" y="56" class="small">Per-chunk cover + time bounds</text>
+  </g>
+  <g transform="translate(532 250)">
+    <rect width="374" height="74" rx="8" fill="#fff" stroke="#cddbe7"/>
+    <rect x="12" y="17" width="40" height="40" rx="4" fill="#f3c477"/>
+    <text x="32" y="45" text-anchor="middle" class="label strong">B</text>
+    <text x="66" y="30" class="label">File + byte-range references</text>
+    <text x="66" y="56" class="small">Per-chunk cover + time bounds</text>
+  </g>
+  <g transform="translate(532 335)">
+    <rect width="374" height="74" rx="8" fill="#fff" stroke="#cddbe7"/>
+    <rect x="12" y="17" width="40" height="40" rx="4" fill="#b6a4d5"/>
+    <text x="32" y="45" text-anchor="middle" class="label strong">C</text>
+    <text x="66" y="30" class="label">File + byte-range references</text>
+    <text x="66" y="56" class="small">Per-chunk cover + time bounds</text>
+  </g>
+  <text x="719" y="440" text-anchor="middle" class="small">References + companion index in Icechunk</text>
+  <text x="514" y="491" class="label strong">References locate bytes.</text>
+  <text x="514" y="518" class="label">Covers locate possible observations.</text>
+  <text x="514" y="550" class="small">Building covers reads geolocation;</text>
+  <text x="514" y="575" class="small">it does not rewrite the source arrays.</text>
+
+  <path d="M939 277 H983" fill="none" stroke="#41566b" stroke-width="3" marker-end="url(#arrow)"/>
+  <g transform="translate(1004 110)">
+    <use href="#map"/>
+    <g transform="translate(86 38) rotate(-18 50 140)"><use href="#swath" class="muted"/></g>
+    <g transform="translate(205 18) rotate(25 50 140)"><use href="#swath" class="muted"/></g>
+    <g transform="translate(260 32) rotate(15 50 140)"><use href="#swath" class="muted" opacity=".45"/></g>
+    <g transform="translate(86 38) rotate(-18 50 140)">
+      <use href="#se" fill="#81b9ed" stroke="#163f65" stroke-width="3"/>
+    </g>
+    <g transform="translate(205 18) rotate(25 50 140)">
+      <use href="#sw" fill="#f3c477" fill-opacity=".8" stroke="#674314" stroke-width="3"/>
+    </g>
+    <rect x="150" y="225" width="30" height="28" fill="#fff" fill-opacity=".55" stroke="#172330" stroke-width="3" stroke-dasharray="5 3"/>
+    <path d="M180 248 L255 300 H394" fill="none" stroke="#172330" stroke-width="1.5"/>
+    <text x="256" y="290" class="small strong">Query region</text>
+    <text x="286" y="47" class="small strong">C: outside</text>
+    <text x="286" y="71" class="small strong">time window</text>
+    <text x="12" y="322" class="small">Solid: selected</text>
+    <text x="12" y="345" class="small">Dashed: rejected</text>
+  </g>
+  <text x="1004" y="491" class="label strong">Select chunks using index metadata.</text>
+  <text x="1004" y="518" class="label">Read whole chunks, then filter locally.</text>
+  <text x="1004" y="550" class="small">Cell-based matches can include extras;</text>
+  <text x="1004" y="575" class="small">the result retains source-pixel provenance.</text>
+  <path d="M24 606 H1414" stroke="#dbe2ea"/>
+  <text x="720" y="636" text-anchor="middle" class="small">Schematic geometry and selection, not a measured result. Chunk covers are conservative under the builder's documented assumptions.</text>
+</svg>
