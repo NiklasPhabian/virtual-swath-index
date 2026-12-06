@@ -37,6 +37,7 @@ def validate_chunk_time_bounds(bounds: np.ndarray, n_chunks: int) -> None:
 @dataclass(frozen=True)
 class ChunkCoverMeta:
     """Validated on construction; `chunk_grid.shape` in the JSON is `array_shape` here."""
+    __hash__ = None
 
     scheme: str
     array_shape: tuple[int, ...]
