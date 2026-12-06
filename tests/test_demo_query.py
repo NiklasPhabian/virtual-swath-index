@@ -525,18 +525,143 @@ def test_version_two_rejects_invalid_granule_spans(built_pruning_collection, sta
 
 
 @pytest.mark.parametrize(("key", "value"), [("scale_factor", 60), ("add_offset", 5)])
-def test_query_rejects_packed_time_offsets_even_in_time_pruned_granule(
+def test_query_rejects_packed_time_offsets_in_candidate_granule(
     built_pruning_collection, tmp_path, stare, key, value
 ):
     repo = demo_store.open_repo(tmp_path / "built-collection")
     session = repo.writable_session("main")
     root = zarr.open_group(session.store, mode="r+")
-    root["granules/late/sst_dtime"].attrs[key] = value
+    root["granules/near/sst_dtime"].attrs[key] = value
     with pytest.raises(ConventionError, match="sst_dtime.*" + key):
         q.run_collection_query(
-            root, RING_LAT, RING_LON, start=0, end=0,
+            root, RING_LAT, RING_LON,
+            start="2024-06-15T00:00:00", end="2024-06-15T00:00:10",
             scheme=stare, region_level=11, pixel_level=13,
         )
+
+
+@pytest.mark.parametrize(("key", "value"), [("scale_factor", 60), ("add_offset", 5)])
+def test_query_ignores_packed_time_offsets_in_pruned_granule(
+    built_pruning_collection, tmp_path, stare, key, value
+):
+    _, _ = built_pruning_collection
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    root["granules/late/sst_dtime"].attrs[key] = value
+    result = q.run_collection_query(
+        root, RING_LAT, RING_LON,
+        start="2024-06-15T00:00:00", end="2024-06-15T00:00:10",
+        scheme=stare, region_level=11, pixel_level=13,
+    )
+    assert result.n_granules_considered >= 1
+
+
+@pytest.mark.parametrize("granule", ["near", "late"])
+def test_query_validates_cover_metadata_only_for_candidate_granules(
+    built_pruning_collection, tmp_path, stare, granule
+):
+    _, _ = built_pruning_collection
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    cover_group = root[f"granules/{granule}/dggs_chunk_covers/g0"]
+    attrs = dict(cover_group.attrs["dggs_chunk_cover"])
+    cover = dict(attrs["cover"])
+    cover["level"] = 13
+    attrs["cover"] = cover
+    cover_group.attrs["dggs_chunk_cover"] = attrs
+    if granule == "near":
+        with pytest.raises(ConventionError, match="spatial level"):
+            q.run_collection_query(
+                root, RING_LAT, RING_LON,
+                start="2024-06-15T00:00:00", end="2024-06-15T00:00:10",
+                scheme=stare, region_level=11, pixel_level=13,
+            )
+    else:
+        result = q.run_collection_query(
+            root, RING_LAT, RING_LON,
+            start="2024-06-15T00:00:00", end="2024-06-15T00:00:10",
+            scheme=stare, region_level=11, pixel_level=13,
+        )
+        assert result.n_granules_considered >= 1
+
+
+def test_collection_planning_opens_only_candidate_granule_groups(stare):
+    from zarr.core.group import Group
+
+    root = zarr.open_group(store={}, mode="w")
+    index = root.create_group("collection").create_group("index")
+    index.attrs["version"] = "2"
+    index.attrs["spatial_summary"] = {
+        "scheme": "stare",
+        "position_encoding": "sid_span_v1",
+    }
+    names = [f"g{i}" for i in range(6)]
+    index.create_array("granule_id", data=np.asarray(names, dtype=str), chunks=(6,))
+    index.create_array(
+        "group_path",
+        data=np.asarray([f"granules/{name}" for name in names], dtype=str),
+        chunks=(6,),
+    )
+    index.create_array(
+        "granule_observation_time_bounds_ns",
+        data=np.asarray([(0, 10), (0, 10)] + [(100, 110)] * 4, dtype=np.int64),
+        chunks=(6, 2),
+    )
+    index.create_array(
+        "granule_spans",
+        data=np.repeat(
+            np.asarray([[0, np.iinfo(np.uint64).max]], dtype=np.uint64),
+            6,
+            axis=0,
+        ),
+        chunks=(6, 2),
+    )
+    index.create_array(
+        "granule_span_offsets",
+        data=np.asarray([0, 1, 2, 3, 4, 5, 6], dtype=np.int64),
+        chunks=(7,),
+    )
+    for name in names[:2]:
+        group = root.create_group(f"granules/{name}")
+        group.create_array("sst_dtime", data=np.asarray([0], dtype=np.int16), chunks=(1,))
+        group.create_array(ARR, data=np.asarray([[0]], dtype=np.int16), chunks=(1, 1))
+        group.create_array("lat", data=np.asarray([[30.0]], dtype=np.float64), chunks=(1, 1))
+        group.create_array("lon", data=np.asarray([[-120.0]], dtype=np.float64), chunks=(1, 1))
+        group.attrs["reference_time_ns"] = 0
+
+    opened = []
+    original_getitem = Group.__getitem__
+    original_open = ChunkCovers.open
+    from virtualizarr_dggs.collection import _plan_collection_query
+
+    def tracked_getitem(self, key):
+        if str(key).startswith("granules/"):
+            opened.append(str(key))
+        return original_getitem(self, key)
+
+    def stop_at_chunk_covers(group, array):
+        raise RuntimeError("stop after candidate validation")
+
+    try:
+        Group.__getitem__ = tracked_getitem
+        ChunkCovers.open = stop_at_chunk_covers
+        with pytest.raises(ConventionError, match="invalid chunk covers"):
+            _plan_collection_query(
+                root,
+                np.asarray([30.0, 30.0, 30.1, 30.1]),
+                np.asarray([-120.0, -119.9, -119.9, -120.0]),
+                start=0,
+                end=5,
+                scheme=stare,
+                region_level=12,
+            )
+    finally:
+        Group.__getitem__ = original_getitem
+        ChunkCovers.open = original_open
+
+    assert set(opened) == {"granules/g0", "granules/g1"}
 
 
 @pytest.mark.parametrize(("key", "value"), [("position_encoding", "leaf_range_v1"), ("level", 4)])
@@ -550,7 +675,8 @@ def test_query_rejects_collection_spatial_summary_mismatch(built_pruning_collect
     index.attrs["spatial_summary"] = spatial
     with pytest.raises(ConventionError, match=key):
         q.run_collection_query(
-            root, RING_LAT, RING_LON, start=0, end=0,
+            root, RING_LAT, RING_LON,
+            start="2024-06-15T00:00:00", end="2024-06-15T00:00:10",
             scheme=stare, region_level=11, pixel_level=13,
         )
 

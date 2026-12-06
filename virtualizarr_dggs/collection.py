@@ -309,7 +309,17 @@ def _plan_collection_query(
         except spans.SpansError as exc:
             raise ConventionError(f"collection index granule_spans is invalid for granule {i}") from exc
 
-    for path in paths:
+    candidate = np.zeros(ids.size, dtype=bool)
+    for i, (low, high) in enumerate(bounds):
+        candidate[i] = _closed_interval_overlaps(int(low), int(high), start_ns, end_ns)
+
+    for i in np.flatnonzero(candidate):
+        granule_spans = flat_spans[offsets[i]:offsets[i + 1]]
+        if granule_spans.size and not spans.intersects_canonical(granule_spans, region):
+            candidate[i] = False
+
+    for i in np.flatnonzero(candidate):
+        path = paths[i]
         try:
             group = root[str(path)]
             dtime = group["sst_dtime"]
@@ -325,15 +335,6 @@ def _plan_collection_query(
             for key in ("level", "dilation_level"):
                 if key in spatial and meta.cover.get(key) != spatial[key]:
                     raise ConventionError(f"collection spatial {key} differs from granule {str(path)!r}")
-
-    candidate = np.zeros(ids.size, dtype=bool)
-    for i, (low, high) in enumerate(bounds):
-        candidate[i] = _closed_interval_overlaps(int(low), int(high), start_ns, end_ns)
-
-    for i in np.flatnonzero(candidate):
-        granule_spans = flat_spans[offsets[i]:offsets[i + 1]]
-        if granule_spans.size and not spans.intersects_canonical(granule_spans, region):
-            candidate[i] = False
 
     considered = int(candidate.sum())
     chunks = []
