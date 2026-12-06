@@ -143,6 +143,23 @@ def test_chunk_slice_enumerates_c_order_and_clips_ragged_edges():
     assert m.chunk_slice(8) == (slice(4, 5), slice(6, 7))
 
 
+def test_chunk_cover_meta_is_intentionally_unhashable():
+    m = _meta_small((4, 6), (2, 3))
+    assert ChunkCoverMeta.__hash__ is None
+    with pytest.raises(TypeError):
+        hash(m)
+
+
+def test_require_ruststare_environment_flag(monkeypatch):
+    import importlib
+    import tests.conftest as conftest
+
+    monkeypatch.setenv("VDGGS_REQUIRE_RUSTSTARE", "1")
+    monkeypatch.setattr(importlib, "import_module", lambda name: (_ for _ in ()).throw(ModuleNotFoundError(name)))
+    with pytest.raises(pytest.fail.Exception, match="VDGGS_REQUIRE_RUSTSTARE"):
+        conftest._import_ruststare("ruststare")
+
+
 def test_chunk_slice_rejects_out_of_range_index():
     m = _meta_small((5, 7), (2, 3))
     with pytest.raises(IndexError):

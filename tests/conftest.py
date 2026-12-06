@@ -1,18 +1,33 @@
 import numpy as np
+import importlib
+import os
+
 import pytest
 from hypothesis import strategies as st
 
 U64 = 2**64 - 1
 
 
+def _import_ruststare(name):
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError:
+        if os.environ.get("VDGGS_REQUIRE_RUSTSTARE") == "1":
+            pytest.fail(
+                "VDGGS_REQUIRE_RUSTSTARE=1 requires the ruststare oracle",
+                pytrace=False,
+            )
+        return pytest.importorskip(name)
+
+
 @pytest.fixture(scope="session")
 def oracle():
-    return pytest.importorskip("ruststare")
+    return _import_ruststare("ruststare")
 
 
 @pytest.fixture(scope="session")
 def stare():
-    pytest.importorskip("ruststare")
+    _import_ruststare("ruststare")
     from virtualizarr_dggs.schemes.stare import StareScheme
 
     return StareScheme()
