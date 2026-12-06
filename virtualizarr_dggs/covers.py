@@ -183,6 +183,12 @@ class ChunkCovers:
         conventions = root.attrs.get("zarr_conventions", [])
         if not isinstance(conventions, list):
             raise ConventionError("root zarr_conventions is not a list")
+        try:
+            existing = root[group_path]
+        except KeyError:
+            existing = None
+        if isinstance(existing, zarr.Array):
+            raise ConventionError(f"group_path {group_path!r} collides with an existing array")
         g = root.require_group(group_path)
         for name, arr in (("offsets", self.offsets), ("ranges", self.ranges), ("extent", self.extent),
                           ("block_offsets", self.block_offsets),
