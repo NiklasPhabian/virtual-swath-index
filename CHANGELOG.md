@@ -5,6 +5,28 @@ tests missed them.
 
 ## Unreleased
 
+### Collection index
+
+#### Fixed
+- The opt-in validated-snapshot fast path (prototype) sliced
+  `granule_spans` once per candidate granule, so granules sharing a physical
+  Zarr chunk re-read and re-decompressed it. A local no-time-filter benchmark on
+  a 1,331-granule collection measured 1,346 span reads and 291,991,418
+  returned Zarr bytes against 16 reads and 3,444,274 bytes for the strict
+  planner, and 6.45 s against 0.72 s. These are local Zarr-level figures, not
+  remote results. Planning now keeps one physical span chunk at a time and
+  loads each needed chunk once. The earlier selective-read test used one row
+  per chunk, so no chunk was ever shared or crossed by a granule.
+- The collection index reader coerced `granule_observation_time_bounds_ns` to
+  int64 before checking it (bounds `[0.5, 1.5]` silently became `[0, 1]`),
+  accepted two-dimensional `granule_id` and `group_path` columns, and did not
+  reject inverted time intervals other than the empty-granule sentinel. Both
+  the strict reader and `prepare_validated_snapshot` now require
+  one-dimensional ID/path columns, raw int64 bounds, and no inverted interval
+  except the sentinel. An independent code review found it; earlier tests
+  checked granule spatial spans and offsets but not the time-bounds dtype,
+  shape or inverted intervals.
+
 ### Query regions
 
 #### Added

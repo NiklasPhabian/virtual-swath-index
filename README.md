@@ -223,6 +223,45 @@ requires the column on every selected granule. Collection queries do not
 independently measure false negatives. The result's `chunk_masks` maps each
 candidate granule ID to the chunk-grid mask actually used by the query.
 
+### Reusing a validated snapshot (provisional)
+
+By default `run_collection_query` is strict: every call reads and validates
+the granule ID, path and time-bound columns and all granule spans (not every
+index array), and rejects malformed metadata (for example non-integer or
+inverted time bounds, or multi-dimensional ID/path columns) instead of
+repairing it. Repeated queries against one immutable snapshot can opt into
+validating once:
+
+```python
+from virtualizarr_dggs.collection import run_collection_query
+from virtualizarr_dggs._validated_snapshot import prepare_validated_snapshot
+
+handle = prepare_validated_snapshot(
+    repo, snapshot_id, scheme=scheme, trust_immutable=True
+)
+result = run_collection_query(
+    handle.root, region_lat, region_lon, start=start, end=end,
+    scheme=scheme, region_level=region_level, pixel_level=pixel_level,
+    validated_snapshot=handle,
+)
+```
+
+- The `_validated_snapshot` module is underscore-prefixed and **provisional**;
+  its interface may change.
+- Strict mode stays the default. Without `validated_snapshot=...`, queries
+  continue to use strict validation.
+- `prepare_validated_snapshot` pays the first validation cost: it reads and
+  validates all collection spans once.
+- The handle owns a read-only session pinned to one snapshot. Pass the
+  handle's own `handle.root` and the same scheme; a different root, session or
+  scheme is refused.
+- `trust_immutable=True` is required and explicit. It asserts that the backing
+  storage is immutable. Out-of-band mutation or corruption of data that has
+  not been read cannot be detected.
+- Later queries read and validate only the span slices of granules whose time
+  bounds are candidates; candidate covers keep the existing validation.
+- No remote-storage speedup has been demonstrated.
+
 The query reports selected stored bytes per source array and decoded/kept
 over-fetch across all selected arrays. To reproduce a build and query
 measurement, run:

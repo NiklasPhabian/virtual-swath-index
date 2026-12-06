@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import zarr
 
-from .convention import POSITION_ENCODINGS, ChunkCoverMeta, ConventionError
+from .convention import POSITION_ENCODINGS, ChunkCoverMeta, ConventionError, validate_chunk_time_bounds
 from .covers import ChunkCovers
 from .query import fetched_bytes, fill_values, pixels_in_region, read_geolocation
 from .schemes import Scheme
@@ -242,19 +242,8 @@ class ChunkData:
     matches: np.ndarray
 
 
-def _plan_collection_query(
-    root: zarr.Group,
-    region_lat,
-    region_lon,
-    *,
-    start=None,
-    end=None,
-    scheme: Scheme,
-    region_level: int,
-    array: str = ARR,
-    quality_filter: object | None = None,  # only its presence is checked against quality availability
-) -> QueryPlan:
-    """Validate collection metadata and select chunks without reading source observations."""
+def _open_collection_index(root: zarr.Group, scheme: Scheme):
+    """Validate the collection index group's version and spatial summary."""
     if not isinstance(root, zarr.Group):
         raise ConventionError("collection root must be a zarr group")
     try:
@@ -272,6 +261,103 @@ def _plan_collection_query(
         if key in spatial and (not isinstance(spatial[key], int) or isinstance(spatial[key], bool)
                                or not 0 <= spatial[key] <= scheme.max_level):
             raise ConventionError(f"collection spatial {key} is invalid")
+    return index
+
+
+def _read_index_columns(index):
+    ids = np.asarray(index["granule_id"][:]).astype(str)
+    paths = np.asarray(index["group_path"][:]).astype(str)
+    bounds = np.asarray(index["granule_observation_time_bounds_ns"][:])
+    if ids.ndim != 1 or paths.ndim != 1:
+        raise ConventionError("collection index granule_id and group_path must be one-dimensional")
+    if ids.shape != paths.shape or bounds.shape != (ids.size, 2):
+        raise ConventionError("collection index granule columns have inconsistent shapes")
+    try:
+        validate_chunk_time_bounds(bounds, ids.size)
+    except ConventionError as exc:
+        raise ConventionError(f"collection index granule_observation_time_bounds_ns is invalid: {exc}") from exc
+    if np.unique(ids).size != ids.size:
+        raise ConventionError("collection index contains duplicate granule IDs")
+    for name in ("granule_spans", "granule_span_offsets"):
+        if name not in index:
+            raise ConventionError(f"collection index {name} is missing")
+    return ids, paths, bounds
+
+
+def _check_span_layout(flat_spans, offsets, n_granules: int) -> None:
+    """Check shape, dtype and offsets of the span arrays; `flat_spans` may be any array-like with those attributes."""
+    if flat_spans.dtype != np.uint64 or flat_spans.ndim != 2 or flat_spans.shape[1] != 2:
+        raise ConventionError("collection index granule_spans is invalid")
+    if (offsets.dtype != np.int64 or offsets.shape != (n_granules + 1,)
+            or offsets[0] != 0 or offsets[-1] != flat_spans.shape[0]
+            or np.any(offsets[1:] < offsets[:-1])):
+        raise ConventionError("collection index granule_span_offsets is invalid")
+
+
+class _SpanRowReader:
+    """Reads span rows through a cache of one physical chunk, so ascending requests load each chunk once."""
+
+    def __init__(self, array):
+        self._array = array
+        self._rows_per_chunk = array.chunks[0]
+        self._cached_index = None
+        self._cached = None
+
+    def rows(self, start: int, stop: int) -> np.ndarray:
+        if stop <= start:
+            return np.empty((0, 2), dtype=np.uint64)
+        size = self._rows_per_chunk
+        parts = []
+        for chunk in range(start // size, (stop - 1) // size + 1):
+            if chunk != self._cached_index:
+                self._cached = np.asarray(self._array[chunk * size:(chunk + 1) * size])
+                self._cached_index = chunk
+            low = max(start, chunk * size) - chunk * size
+            high = min(stop, (chunk + 1) * size) - chunk * size
+            parts.append(self._cached[low:high])
+        return parts[0] if len(parts) == 1 else np.concatenate(parts)
+
+
+def _read_collection_index(index):
+    """Strictly validate and fully read the columns and spans of an index group from `_open_collection_index`."""
+    ids, paths, bounds = _read_index_columns(index)
+    from . import spans
+
+    flat_spans = np.asarray(index["granule_spans"][:])
+    offsets = np.asarray(index["granule_span_offsets"][:])
+    _check_span_layout(flat_spans, offsets, ids.size)
+    for i in range(ids.size):
+        try:
+            spans.validate(flat_spans[offsets[i]:offsets[i + 1]])
+        except spans.SpansError as exc:
+            raise ConventionError(f"collection index granule_spans is invalid for granule {i}") from exc
+    return index, ids, paths, bounds, flat_spans, offsets
+
+
+def _plan_collection_query(
+    root: zarr.Group,
+    region_lat,
+    region_lon,
+    *,
+    start=None,
+    end=None,
+    scheme: Scheme,
+    region_level: int,
+    array: str = ARR,
+    quality_filter: object | None = None,  # only its presence is checked against quality availability
+    validated_snapshot=None,
+) -> QueryPlan:
+    """Validate collection metadata and select chunks without reading source observations.
+
+    A `validated_snapshot` handle (see `_validated_snapshot`) opts into reading only the span slices of
+    time-candidate granules; the caller thereby trusts the snapshot's storage to be immutable.
+    """
+    if validated_snapshot is not None:
+        from ._validated_snapshot import require_validated_snapshot
+
+        require_validated_snapshot(validated_snapshot, root, scheme)
+    index = _open_collection_index(root, scheme)
+    spatial = index.attrs["spatial_summary"]
 
     start_ns = _time_ns(start) if start is not None else None
     end_ns = _time_ns(end) if end is not None else None
@@ -282,39 +368,32 @@ def _plan_collection_query(
         np.asarray(region_lon, dtype=np.float64),
         region_level,
     )
-    ids = np.asarray(index["granule_id"][:]).astype(str)
-    paths = np.asarray(index["group_path"][:]).astype(str)
-    bounds = np.asarray(index["granule_observation_time_bounds_ns"][:], dtype=np.int64)
-    if ids.shape != paths.shape or bounds.shape != (ids.size, 2):
-        raise ConventionError("collection index granule columns have inconsistent shapes")
-    if np.unique(ids).size != ids.size:
-        raise ConventionError("collection index contains duplicate granule IDs")
-
     from . import spans
 
-    for name in ("granule_spans", "granule_span_offsets"):
-        if name not in index:
-            raise ConventionError(f"collection index {name} is missing")
-    flat_spans = np.asarray(index["granule_spans"][:])
-    offsets = np.asarray(index["granule_span_offsets"][:])
-    if flat_spans.dtype != np.uint64 or flat_spans.ndim != 2 or flat_spans.shape[1] != 2:
-        raise ConventionError("collection index granule_spans is invalid")
-    if (offsets.dtype != np.int64 or offsets.shape != (ids.size + 1,)
-            or offsets[0] != 0 or offsets[-1] != len(flat_spans)
-            or np.any(offsets[1:] < offsets[:-1])):
-        raise ConventionError("collection index granule_span_offsets is invalid")
-    for i in range(ids.size):
-        try:
-            spans.validate(flat_spans[offsets[i]:offsets[i + 1]])
-        except spans.SpansError as exc:
-            raise ConventionError(f"collection index granule_spans is invalid for granule {i}") from exc
+    if validated_snapshot is None:
+        _, ids, paths, bounds, flat_spans, offsets = _read_collection_index(index)
+        granule_span_rows = lambda i: flat_spans[offsets[i]:offsets[i + 1]]  # noqa: E731
+    else:
+        ids, paths, bounds = _read_index_columns(index)
+        span_array = index["granule_spans"]
+        span_reader = _SpanRowReader(span_array)
+        offsets = np.asarray(index["granule_span_offsets"][:])
+        _check_span_layout(span_array, offsets, ids.size)
+
+        def granule_span_rows(i):
+            rows = span_reader.rows(int(offsets[i]), int(offsets[i + 1]))
+            try:
+                spans.validate(rows)
+            except spans.SpansError as exc:
+                raise ConventionError(f"collection index granule_spans is invalid for granule {i}") from exc
+            return rows
 
     candidate = np.zeros(ids.size, dtype=bool)
     for i, (low, high) in enumerate(bounds):
         candidate[i] = _closed_interval_overlaps(int(low), int(high), start_ns, end_ns)
 
     for i in np.flatnonzero(candidate):
-        granule_spans = flat_spans[offsets[i]:offsets[i + 1]]
+        granule_spans = granule_span_rows(i)
         if granule_spans.size and not spans.intersects_canonical(granule_spans, region):
             candidate[i] = False
 
@@ -541,12 +620,14 @@ def run_collection_query(
     decode: bool = False,
     filter_valid_range: bool = False,
     quality_filter: Callable[[np.ndarray], np.ndarray] | np.ndarray | None = None,
+    validated_snapshot=None,
 ) -> CollectionQueryResult:
     """Query an indexed collection and return a flat provenance-preserving observation table."""
     t0 = time.perf_counter()
     plan = _plan_collection_query(
         root, region_lat, region_lon, start=start, end=end,
         scheme=scheme, region_level=region_level, array=array, quality_filter=quality_filter,
+        validated_snapshot=validated_snapshot,
     )
     granule_ids = []
     parts = {name: [] for name in ("granule_id", "source_i", "source_j", "lat", "lon", "time", "sst", "sst_raw",

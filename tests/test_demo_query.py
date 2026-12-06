@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 
+import icechunk
 import numpy as np
 import pytest
 import zarr
@@ -465,6 +466,29 @@ def test_nonconvex_collection_query_and_lazy_subset_preserve_oracle_pixels(built
     assert expected
     assert {name for name, _, _ in expected} == {"near", "late"}
     assert expected <= observed
+
+
+@pytest.mark.parametrize("window, expected_granules", [
+    ({}, {"near", "late"}),
+    ({"start": "2024-06-15T00:10:00", "end": "2024-06-15T00:12:00"}, {"late"}),
+])
+def test_fast_query_preserves_spherical_polygon_oracle(
+        built_pruning_collection, tmp_path, stare, window, expected_granules):
+    _, datasets = built_pruning_collection
+    _, handle = _handle_for(tmp_path, stare)
+    lat, lon = _nonconvex_query_regions()[0]
+    result = q.run_collection_query(handle.root, lat, lon, scheme=stare, region_level=12, pixel_level=13,
+                                    validated_snapshot=handle, **window)
+    observed = set(zip(result.producer_granule_id.tolist(), result.source_i.tolist(), result.source_j.tolist()))
+    expected = set()
+    for name in expected_granules:
+        inside = _inside_spherical_polygon(datasets[name]["lat"].values, datasets[name]["lon"].values, lat, lon)
+        for i, j in np.argwhere(inside):
+            expected.add((name, int(i), int(j)))
+            assert result.chunk_masks[name][0, i // 20, j // 15]
+    assert expected and expected <= observed
+    assert {name for name, _, _ in observed} <= expected_granules
+    assert set(result.chunk_masks) == expected_granules
 
 
 def test_collection_query_reports_selected_stored_bytes(built_pruning_collection, stare):
@@ -2029,3 +2053,478 @@ def test_eager_quality_is_empty_and_typed_when_no_observation_is_selected(built_
     assert eager.quality_level.shape == (0,)
     absent = q.run_collection_query(built_pruning_collection[0], lat, lon, scheme=stare, **MIXED_QUERY)
     assert absent.quality_level is None
+
+
+def _prepare(repo, snapshot, stare, **kwargs):
+    from virtualizarr_dggs._validated_snapshot import prepare_validated_snapshot
+
+    return prepare_validated_snapshot(repo, snapshot, scheme=stare, trust_immutable=True, **kwargs)
+
+
+def _commit_edit(repo, edit):
+    session = repo.writable_session("main")
+    edit(zarr.open_group(session.store, mode="r+"))
+    return session.commit("edit")
+
+
+def test_validation_requires_explicit_immutable_storage_trust(
+    built_pruning_collection, tmp_path, stare
+):
+    from virtualizarr_dggs._validated_snapshot import prepare_validated_snapshot
+
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    snapshot = repo.lookup_branch("main")
+    for trust in (False, 1, None):
+        with pytest.raises(ValueError, match="immutable"):
+            prepare_validated_snapshot(repo, snapshot, scheme=stare, trust_immutable=trust)
+
+
+def test_validation_binds_read_only_pinned_snapshot(
+    built_pruning_collection, tmp_path, stare
+):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    snapshot = repo.lookup_branch("main")
+    advanced = _commit_edit(repo, lambda r: r["collection/index"].attrs.update({"touched": 1}))
+    handle = _prepare(repo, snapshot, stare)
+    assert handle.snapshot_id == snapshot != advanced
+    assert handle.read_only is True
+    assert "touched" not in handle.root["collection/index"].attrs
+    assert "touched" in _prepare(repo, advanced, stare).root["collection/index"].attrs
+
+
+def test_validation_rejects_invalid_inputs(built_pruning_collection, tmp_path, stare):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    snapshot = repo.lookup_branch("main")
+    with pytest.raises(ValueError, match="non-empty"):
+        _prepare(repo, "", stare)
+    with pytest.raises(TypeError, match="Repository"):
+        _prepare(zarr.group(), snapshot, stare)
+    with pytest.raises(icechunk.InvalidInputError, match="snapshot id"):
+        _prepare(repo, "main", stare)
+
+
+def test_validation_rejects_malformed_committed_snapshots(built_pruning_collection, tmp_path, stare):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    original = repo.lookup_branch("main")
+
+    def invert(root):
+        root["collection/index/granule_spans"][-1] = [2, 1]
+
+    bad_spans = _commit_edit(repo, invert)
+    with pytest.raises(ConventionError, match="granule_spans"):
+        _prepare(repo, bad_spans, stare)
+
+    def break_offsets(root):
+        root["collection/index/granule_span_offsets"][-1] += 1
+
+    bad_offsets = _commit_edit(repo, break_offsets)
+    with pytest.raises(ConventionError, match="granule_span_offsets"):
+        _prepare(repo, bad_offsets, stare)
+
+    def other_encoding(root):
+        root["collection/index"].attrs.update(
+            {"spatial_summary": {**root["collection/index"].attrs["spatial_summary"],
+                                 "position_encoding": "other"}})
+
+    bad_encoding = _commit_edit(repo, other_encoding)
+    with pytest.raises(ConventionError, match="position_encoding"):
+        _prepare(repo, bad_encoding, stare)
+
+    assert _prepare(repo, original, stare).snapshot_id == original
+
+
+def test_validation_scheme_mismatch_is_refused(built_pruning_collection, tmp_path, stare):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+
+    class Other:
+        name = "s2"
+        max_level = 30
+
+    from virtualizarr_dggs._validated_snapshot import prepare_validated_snapshot
+
+    with pytest.raises(ConventionError, match="spatial scheme differs"):
+        prepare_validated_snapshot(repo, repo.lookup_branch("main"), scheme=Other(), trust_immutable=True)
+
+
+def test_validated_snapshot_cannot_be_constructed_directly(built_pruning_collection, tmp_path, stare):
+    from virtualizarr_dggs._validated_snapshot import ValidatedSnapshot
+
+    handle = _prepare(demo_store.open_repo(tmp_path / "built-collection"),
+                      demo_store.open_repo(tmp_path / "built-collection").lookup_branch("main"), stare)
+    with pytest.raises(TypeError, match="prepare_validated_snapshot"):
+        ValidatedSnapshot(None, None, handle.root, handle.record)
+
+
+FAST_REGION = (np.array([29.9, 29.9, 30.3, 30.3]), np.array([-120.1, -119.8, -119.8, -120.1]))
+MISS_REGION = (np.array([0.0, 0.0, 0.1, 0.1]), np.array([0.0, 0.1, 0.1, 0.0]))
+RING_REGION = (RING_LAT, RING_LON)
+NEAR_START, NEAR_END = "2024-06-15T00:00:05", "2024-06-15T00:01:40"
+
+
+def _handle_for(tmp_path, stare, snapshot=None):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    return repo, _prepare(repo, snapshot or repo.lookup_branch("main"), stare)
+
+
+def _plan_pair(handle, stare, region, **window):
+    from virtualizarr_dggs.collection import _plan_collection_query
+
+    kwargs = dict(scheme=stare, region_level=11, **window)
+    strict = _plan_collection_query(handle.root, *region, **kwargs)
+    fast = _plan_collection_query(handle.root, *region, validated_snapshot=handle, **kwargs)
+    return strict, fast
+
+
+def _assert_same_plan(strict, fast):
+    assert fast.chunks == strict.chunks
+    assert fast.n_granules_considered == strict.n_granules_considered
+    assert fast.n_chunks_total == strict.n_chunks_total
+    assert fast.chunk_masks.keys() == strict.chunk_masks.keys()
+    for name, mask in strict.chunk_masks.items():
+        np.testing.assert_array_equal(fast.chunk_masks[name], mask)
+    np.testing.assert_array_equal(fast.region, strict.region)
+
+
+def _rewrite_spans(root, keep_empty_for=None, chunk_rows=None):
+    index = root["collection/index"]
+    ids = [str(x) for x in index["granule_id"][:]]
+    offsets = index["granule_span_offsets"][:]
+    flat = index["granule_spans"][:]
+    parts = [flat[offsets[i]:offsets[i + 1]] for i in range(len(ids))]
+    if keep_empty_for is not None:
+        parts[ids.index(keep_empty_for)] = flat[:0]
+    flat = np.concatenate(parts, axis=0)
+    offsets = np.concatenate(([0], np.cumsum([len(p) for p in parts]))).astype(np.int64)
+    index.create_array("granule_span_offsets", data=offsets, chunks=offsets.shape, overwrite=True)
+    index.create_array("granule_spans", data=flat, chunks=(chunk_rows or max(1, len(flat)), 2), overwrite=True)
+
+
+WINDOWS = {
+    "none": {},
+    "narrow": {"start": "2024-06-15T00:00:00", "end": "2024-06-15T00:00:10"},
+    "late-only": {"start": "2024-06-15T00:10:00", "end": "2024-06-15T00:11:00"},
+    "first-boundary": {"start": "2024-06-14T23:00:00", "end": "2024-06-15T00:00:05"},
+    "last-boundary": {"start": NEAR_END, "end": "2024-06-15T00:05:00"},
+    "just-after-boundary": {"start": "2024-06-15T00:01:40.000000001", "end": "2024-06-15T00:05:00"},
+}
+
+
+@pytest.mark.parametrize("window, region_name, empty_near", [
+    ("none", "fast", False),
+    ("narrow", "ring", False),
+    ("first-boundary", "fast", False),
+    ("last-boundary", "fast", False),
+    ("none", "miss", False),
+    ("narrow", "fast", True),
+    ("none", "miss", True),
+])
+def test_fast_plan_matches_strict_plan(built_pruning_collection, tmp_path, stare, window, region_name, empty_near):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    snapshot = repo.lookup_branch("main")
+    if empty_near:
+        snapshot = _commit_edit(repo, lambda root: _rewrite_spans(root, keep_empty_for="near"))
+    _, handle = _handle_for(tmp_path, stare, snapshot)
+    region = {"fast": FAST_REGION, "miss": MISS_REGION, "ring": RING_REGION}[region_name]
+    strict, fast = _plan_pair(handle, stare, region, **WINDOWS[window])
+    _assert_same_plan(strict, fast)
+
+
+def test_fast_plan_keeps_empty_span_candidates(built_pruning_collection, tmp_path, stare):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    snapshot = _commit_edit(repo, lambda root: _rewrite_spans(root, keep_empty_for="near"))
+    _, handle = _handle_for(tmp_path, stare, snapshot)
+    _, fast = _plan_pair(handle, stare, MISS_REGION, **WINDOWS["narrow"])
+    assert fast.n_granules_considered == 1
+    assert list(fast.chunk_masks) == ["near"]
+
+
+def test_fast_plan_agrees_with_brute_force_span_oracle(built_pruning_collection, tmp_path, stare):
+    _, handle = _handle_for(tmp_path, stare)
+    index = handle.root["collection/index"]
+    ids = [str(x) for x in index["granule_id"][:]]
+    offsets, flat = index["granule_span_offsets"][:], index["granule_spans"][:]
+    bounds = index["granule_observation_time_bounds_ns"][:]
+    for region in (FAST_REGION, RING_REGION, MISS_REGION):
+        for window in WINDOWS.values():
+            _, fast = _plan_pair(handle, stare, region, **window)
+            lo = np.datetime64(window["start"], "ns").astype("int64") if "start" in window else -2**63
+            hi = np.datetime64(window["end"], "ns").astype("int64") if "end" in window else 2**63 - 1
+            expected = []
+            for i, name in enumerate(ids):
+                rows = flat[offsets[i]:offsets[i + 1]]
+                in_time = bounds[i, 0] <= hi and lo <= bounds[i, 1]
+                hit = any(a <= int(r[1]) and int(r[0]) <= b for a, b in fast.region for r in rows)
+                if in_time and (len(rows) == 0 or hit):
+                    expected.append(name)
+            assert sorted(fast.chunk_masks) == sorted(expected), (region, window)
+            assert fast.n_granules_considered == len(expected)
+
+
+def test_fast_observations_match_strict_observations(built_pruning_collection, tmp_path, stare):
+    _, handle = _handle_for(tmp_path, stare)
+    kwargs = dict(scheme=stare, region_level=11, pixel_level=13)
+    strict = q.run_collection_query(handle.root, *FAST_REGION, **kwargs)
+    fast = q.run_collection_query(handle.root, *FAST_REGION, validated_snapshot=handle, **kwargs)
+    assert len(set(strict.granule_ids)) > 1
+    assert len(strict.producer_granule_id) > 0
+    assert strict.granule_ids == fast.granule_ids and strict.n_chunks_selected == fast.n_chunks_selected
+    for name in ("producer_granule_id", "source_i", "source_j", "lat", "lon", "observation_time_ns",
+                 "sea_surface_temperature", "sst_raw", "sst_dtime_ns"):
+        np.testing.assert_array_equal(getattr(fast, name), getattr(strict, name))
+    for name, mask in strict.chunk_masks.items():
+        np.testing.assert_array_equal(fast.chunk_masks[name], mask)
+
+
+def test_fast_plan_reads_only_time_candidate_span_chunks(built_pruning_collection, tmp_path, stare, monkeypatch):
+    from virtualizarr_dggs.collection import _plan_collection_query
+
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    snapshot = _commit_edit(repo, lambda root: _rewrite_spans(root, chunk_rows=1))
+    _, handle = _handle_for(tmp_path, stare, snapshot)
+    index = handle.root["collection/index"]
+    ids = [str(x) for x in index["granule_id"][:]]
+    offsets = index["granule_span_offsets"][:]
+    n_rows = int(offsets[-1])
+    late = ids.index("late")
+    late_rows = set(range(int(offsets[late]), int(offsets[late + 1])))
+    assert 0 < len(late_rows) < n_rows
+
+    store_type = type(handle.root.store)
+    original_get = store_type.get
+    requested = []
+
+    async def recording_get(self, key, *args, **kwargs):
+        if "collection/index/granule_spans/c/" in key:
+            requested.append(int(key.rsplit("/", 2)[-2]))
+        return await original_get(self, key, *args, **kwargs)
+
+    monkeypatch.setattr(store_type, "get", recording_get)
+    kwargs = dict(scheme=stare, region_level=11, **WINDOWS["late-only"])
+    strict = _plan_collection_query(handle.root, *FAST_REGION, **kwargs)
+    assert sorted(set(requested)) == list(range(n_rows))
+    requested.clear()
+    fast = _plan_collection_query(handle.root, *FAST_REGION, validated_snapshot=handle, **kwargs)
+    assert set(requested) == late_rows
+    _assert_same_plan(strict, fast)
+
+
+@pytest.mark.parametrize("chunk_rows", [2, 4, 7])
+def test_fast_plan_reads_each_shared_span_chunk_once(
+        built_pruning_collection, tmp_path, stare, monkeypatch, chunk_rows):
+    from virtualizarr_dggs.collection import _plan_collection_query
+
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    snapshot = _commit_edit(repo, lambda root: _rewrite_spans(root, keep_empty_for="far", chunk_rows=chunk_rows))
+    _, handle = _handle_for(tmp_path, stare, snapshot)
+    index = handle.root["collection/index"]
+    offsets = index["granule_span_offsets"][:]
+    granule_chunks = [set(range(int(a) // chunk_rows, (int(b) - 1) // chunk_rows + 1)) if b > a else set()
+                      for a, b in zip(offsets[:-1], offsets[1:])]
+    assert any(len(c) > 1 for c in granule_chunks), "a candidate must cross a physical chunk boundary"
+    assert any(not c for c in granule_chunks), "an empty candidate is required"
+    assert sum(len(c) for c in granule_chunks) > len(set().union(*granule_chunks)), "chunks must be shared"
+
+    store_type = type(handle.root.store)
+    original_get = store_type.get
+    requested = []
+
+    async def recording_get(self, key, *args, **kwargs):
+        if "collection/index/granule_spans/c/" in key:
+            requested.append(int(key.rsplit("/", 2)[-2]))
+        return await original_get(self, key, *args, **kwargs)
+
+    monkeypatch.setattr(store_type, "get", recording_get)
+    kwargs = dict(scheme=stare, region_level=11)
+    strict = _plan_collection_query(handle.root, *FAST_REGION, **kwargs)
+    requested.clear()
+    fast = _plan_collection_query(handle.root, *FAST_REGION, validated_snapshot=handle, **kwargs)
+    assert sorted(requested) == sorted(set().union(*granule_chunks))
+    _assert_same_plan(strict, fast)
+
+
+def _forged(handle, issue="original", **fields):
+    """Copy of an issued handle; `issue` registers it with the original record, its own record, or not at all."""
+    from virtualizarr_dggs._validated_snapshot import _ISSUED, ValidatedSnapshot
+
+    forged = object.__new__(ValidatedSnapshot)
+    for slot in set(ValidatedSnapshot.__slots__) - {"__weakref__"}:
+        setattr(forged, slot, getattr(handle, slot))
+    for slot, value in fields.items():
+        setattr(forged, slot, value)
+    if issue == "original":
+        _ISSUED[forged] = (handle.record, handle._session, handle._root)
+    elif issue == "own":
+        _ISSUED[forged] = (forged._record, forged._session, forged._root)
+    return forged
+
+
+def _refusal_cases(handle, repo, tmp_path):
+    import dataclasses
+
+    writable = repo.writable_session("main")  # still on the validated snapshot, so only read-only-ness differs
+    other_snapshot = _commit_edit(repo, lambda r: r["collection/index"].attrs.update({"x": 1}))
+    other_root = zarr.open_group(repo.readonly_session(snapshot_id=handle.snapshot_id).store, mode="r")
+    return {
+        "independent-root": (handle, other_root),
+        "unissued": (_forged(handle, issue="none"), handle.root),
+        "altered-record": (_forged(handle, _record=dataclasses.replace(handle.record, scheme_name="x")), handle.root),
+        "missing-record": (_forged(handle, _record=None), handle.root),
+        "changed-snapshot": (_forged(handle, "own", _record=dataclasses.replace(handle.record, snapshot_id=other_snapshot)),
+                             handle.root),
+        "validator-version": (_forged(handle, "own", _record=dataclasses.replace(handle.record, validator_version=0)),
+                              handle.root),
+        "index-path": (_forged(handle, "own", _record=dataclasses.replace(handle.record, index_path="elsewhere")),
+                       handle.root),
+        "writable": (_forged(handle, "own", _session=writable), handle.root),
+        "not-a-handle": (object(), handle.root),
+    }
+
+
+@pytest.mark.parametrize("case", ["independent-root", "unissued", "altered-record", "missing-record", "changed-snapshot",
+                                  "validator-version", "index-path", "writable", "not-a-handle"])
+def test_fast_plan_refuses_unusable_handles(built_pruning_collection, tmp_path, stare, case):
+    from virtualizarr_dggs.collection import _plan_collection_query
+
+    repo, handle = _handle_for(tmp_path, stare)
+    bad, root = _refusal_cases(handle, repo, tmp_path)[case]
+    with pytest.raises(ConventionError, match="validated snapshot"):
+        _plan_collection_query(root, *FAST_REGION, scheme=stare, region_level=11, validated_snapshot=bad)
+    with pytest.raises(ConventionError, match="validated snapshot"):
+        q.run_collection_query(root, *FAST_REGION, scheme=stare, region_level=11, pixel_level=13,
+                               validated_snapshot=bad)
+
+
+def test_fast_plan_refuses_wrong_scheme_and_record_scheme(built_pruning_collection, tmp_path, stare):
+    import dataclasses
+    from virtualizarr_dggs.collection import _plan_collection_query
+
+    repo, handle = _handle_for(tmp_path, stare)
+    bad = _forged(handle, "own", _record=dataclasses.replace(handle.record, scheme_name="s2"))
+    with pytest.raises(ConventionError, match="validated snapshot"):
+        _plan_collection_query(handle.root, *FAST_REGION, scheme=stare, region_level=11, validated_snapshot=bad)
+    bad = _forged(handle, "own", _record=dataclasses.replace(handle.record, encoding="other"))
+    with pytest.raises(ConventionError, match="validated snapshot"):
+        _plan_collection_query(handle.root, *FAST_REGION, scheme=stare, region_level=11, validated_snapshot=bad)
+
+
+def test_fast_plan_refuses_corrupt_candidate_cover(built_pruning_collection, tmp_path, stare):
+    from virtualizarr_dggs.collection import _plan_collection_query
+
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+
+    def corrupt(root):
+        root["granules/near/dggs_chunk_covers/g0"].create_array(
+            "extent", data=np.zeros((1, 2), dtype=np.int8), overwrite=True)
+
+    snapshot = _commit_edit(repo, corrupt)
+    _, handle = _handle_for(tmp_path, stare, snapshot)
+    kwargs = dict(scheme=stare, region_level=11, **WINDOWS["narrow"])
+    with pytest.raises(ConventionError, match="invalid chunk covers"):
+        _plan_collection_query(handle.root, *FAST_REGION, **kwargs)
+    with pytest.raises(ConventionError, match="invalid chunk covers"):
+        _plan_collection_query(handle.root, *FAST_REGION, validated_snapshot=handle, **kwargs)
+    late_only = dict(scheme=stare, region_level=11, **WINDOWS["late-only"])
+    _plan_collection_query(handle.root, *FAST_REGION, validated_snapshot=handle, **late_only)
+
+
+@pytest.mark.parametrize("defect", ["candidate-span", "offsets"])
+def test_fast_plan_revalidates_what_it_reads_from_an_unvalidated_snapshot(
+        built_pruning_collection, tmp_path, stare, monkeypatch, defect):
+    from virtualizarr_dggs import _validated_snapshot
+    from virtualizarr_dggs.collection import _plan_collection_query
+
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+
+    def corrupt(root):
+        index = root["collection/index"]
+        if defect == "offsets":
+            index["granule_span_offsets"][-1] += 1
+        else:
+            ids = [str(x) for x in index["granule_id"][:]]
+            row = int(index["granule_span_offsets"][ids.index("late")])
+            index["granule_spans"][row] = [2, 1]
+
+    snapshot = _commit_edit(repo, corrupt)
+    monkeypatch.setattr(_validated_snapshot, "_read_collection_index", lambda index: None)
+    handle = _prepare(repo, snapshot, stare)
+    monkeypatch.undo()
+    expected = "granule_span_offsets" if defect == "offsets" else "granule_spans is invalid for granule"
+    with pytest.raises(ConventionError, match=expected):
+        _plan_collection_query(handle.root, *FAST_REGION, scheme=stare, region_level=11,
+                               validated_snapshot=handle, **WINDOWS["late-only"])
+    if defect == "candidate-span":
+        _plan_collection_query(handle.root, *FAST_REGION, scheme=stare, region_level=11,
+                               validated_snapshot=handle, **WINDOWS["narrow"])
+
+
+@pytest.mark.parametrize("slot", ["_root", "_session"])
+def test_fast_plan_refuses_handle_whose_root_or_session_was_swapped(
+        built_pruning_collection, tmp_path, stare, slot):
+    from virtualizarr_dggs.collection import _plan_collection_query
+
+    repo, handle = _handle_for(tmp_path, stare)
+    advanced = _commit_edit(repo, lambda r: r["collection/index"].attrs.update({"touched": 1}))
+    other = _prepare(repo, advanced, stare)
+    setattr(handle, slot, getattr(other, slot))
+    with pytest.raises(ConventionError, match="validated snapshot"):
+        _plan_collection_query(other.root, *FAST_REGION, scheme=stare, region_level=11,
+                               validated_snapshot=handle)
+
+
+def _set_column(name, make):
+    def edit(root):
+        index = root["collection/index"]
+        old = index[name][:]
+        new = make(old)
+        index.create_array(name, data=new, chunks=new.shape, overwrite=True)
+
+    return edit
+
+
+BOUNDS = "granule_observation_time_bounds_ns"
+MALFORMED_INDEX_COLUMNS = {
+    "float-bounds": (BOUNDS, lambda old: np.array([[0.5, 1.5]] * len(old)), "must be int64"),
+    "inverted-bounds": (BOUNDS, lambda old: np.concatenate([[[5, 3]], old[1:]]).astype(np.int64),
+                        "inverted interval"),
+    "2d-ids": ("granule_id", lambda old: old[:, None], "one-dimensional"),
+    "2d-paths": ("group_path", lambda old: old[:, None], "one-dimensional"),
+}
+
+
+@pytest.mark.parametrize("defect", list(MALFORMED_INDEX_COLUMNS))
+def test_malformed_granule_columns_are_refused_by_strict_prepare_and_fast(
+        built_pruning_collection, tmp_path, stare, monkeypatch, defect):
+    from virtualizarr_dggs import _validated_snapshot
+    from virtualizarr_dggs.collection import _plan_collection_query
+
+    name, make, message = MALFORMED_INDEX_COLUMNS[defect]
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    snapshot = _commit_edit(repo, _set_column(name, make))
+    root = zarr.open_group(repo.readonly_session(snapshot_id=snapshot).store, mode="r")
+    kwargs = dict(scheme=stare, region_level=11)
+    with pytest.raises(ConventionError, match=f"collection index.*{message}"):
+        _plan_collection_query(root, *FAST_REGION, **kwargs)
+    with pytest.raises(ConventionError, match=f"collection index.*{message}"):
+        _prepare(repo, snapshot, stare)
+    monkeypatch.setattr(_validated_snapshot, "_read_collection_index", lambda index: None)
+    handle = _prepare(repo, snapshot, stare)
+    monkeypatch.undo()
+    with pytest.raises(ConventionError, match=f"collection index.*{message}"):
+        _plan_collection_query(handle.root, *FAST_REGION, validated_snapshot=handle, **kwargs)
+
+
+def test_empty_time_sentinel_and_valid_columns_are_accepted(built_pruning_collection, tmp_path, stare):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    sentinel = np.array([np.iinfo(np.int64).max, np.iinfo(np.int64).min], dtype=np.int64)
+
+    def set_sentinel(root):
+        index = root["collection/index"]
+        ids = [str(x) for x in index["granule_id"][:]]
+        index[BOUNDS][ids.index("far")] = sentinel
+
+    snapshot = _commit_edit(repo, set_sentinel)
+    _, handle = _handle_for(tmp_path, stare, snapshot)
+    strict, fast = _plan_pair(handle, stare, FAST_REGION)
+    _assert_same_plan(strict, fast)
+    assert "far" not in strict.chunk_masks
+    assert "near" in strict.chunk_masks
