@@ -120,6 +120,10 @@ The STARE backend requires the separately licensed
 [RustSTARE](https://github.com/SpatioTemporal/RustSTARE) bindings
 (`GPL-2.0-only`). The MIT license does not relicense those bindings or remove
 GPL obligations that may apply to an integrated distribution.
+Use RustSTARE commit
+[`ffebe13`](https://github.com/SpatioTemporal/RustSTARE/commit/ffebe13) or later;
+older releases may reject fine convex polygons because of the convexity
+tolerance.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e ".[test]" maturin

@@ -26,6 +26,8 @@ tests missed them.
   The README and standalone slide deck reuse the same figure.
 
 #### Changed
+- The README now names RustSTARE commit `ffebe13` or later as the minimum
+  revision for the STARE backend.
 - Collection query planning validates packed `sst_dtime` and chunk-cover
   metadata only for granules that remain candidates after time and region
   pruning. Granules pruned by the collection index are not opened or
