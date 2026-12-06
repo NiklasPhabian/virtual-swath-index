@@ -79,6 +79,47 @@ def _nonconvex_query_regions():
     ]
 
 
+def test_showcase_oracle_handles_concavity_orientation_and_boundary():
+    from docs.figures.gather import in_spherical_polygon
+
+    lat = np.array([0.0, 0.0, 1.0, 1.0, 3.0, 3.0])
+    lon = np.array([0.0, 4.0, 4.0, 1.0, 1.0, 0.0])
+    points_lat = np.array([0.5, 0.5, 2.0, 2.0, 0.0, 0.5])
+    points_lon = np.array([0.5, 3.0, 0.5, 2.0, 0.0, 180.0])
+    expected = [True, True, True, False, True, False]
+    np.testing.assert_array_equal(in_spherical_polygon(points_lat, points_lon, lat, lon), expected)
+    np.testing.assert_array_equal(in_spherical_polygon(points_lat, points_lon, lat[::-1], lon[::-1]), expected)
+    np.testing.assert_array_equal(
+        in_spherical_polygon(np.array([34.42110824584961, 34.42110824584961]),
+                             np.array([-124.0, -124.000001])),
+        [True, False],
+    )
+
+
+def test_showcase_granule_oracle_uses_the_requested_polygon():
+    from docs.figures.gather import oracle
+
+    root = zarr.group()
+    lat, lon = np.meshgrid(np.linspace(30.01, 30.19, 20), np.linspace(-119.99, -119.76, 20), indexing="ij")
+    root.create_array("lat", data=lat)
+    root.create_array("lon", data=lon)
+    root.create_array(ARR, data=np.ones((1, *lat.shape), dtype=np.int16))
+    root.create_array("sst_dtime", data=np.zeros((1, *lat.shape), dtype=np.int16))
+    ring_lat, ring_lon = _nonconvex_query_regions()[0]
+    _, _, inside = oracle(root, ring_lat, ring_lon)
+    expected = _inside_spherical_polygon(lat, lon, ring_lat, ring_lon)
+    assert expected.any() and (~expected).any()
+    np.testing.assert_array_equal(inside, expected)
+
+
+def test_showcase_coastline_region_has_an_offshore_notch():
+    from docs.figures.gather import BIGHT_LAT, BIGHT_LON, in_spherical_polygon
+
+    lat = np.array([33.2, 33.2])
+    lon = np.array([-121.3, -120.5])
+    np.testing.assert_array_equal(in_spherical_polygon(lat, lon, BIGHT_LAT, BIGHT_LON), [False, True])
+
+
 @pytest.fixture(params=["native_store", "native_store_l2p"])
 def covered_root(request, stare):
     repo, _ = request.getfixturevalue(request.param)
@@ -313,6 +354,60 @@ def built_pruning_collection(tmp_path, stare):
                                           scheme=stare, level=12, dilation_level=14)
     root = zarr.open_group(demo_store.open_repo(path).readonly_session("main").store, mode="r")
     return root, datasets
+
+
+def test_showcase_bight_run_preserves_rectangle_cache(tmp_path, built_pruning_collection, monkeypatch):
+    from docs.figures import gather
+
+    cache = tmp_path / "figure-cache"
+    cache.mkdir()
+    (cache / "summary.json").write_text("rectangle summary")
+    (cache / "observations.npz").write_bytes(b"rectangle observations")
+    ring_lat, ring_lon = _nonconvex_query_regions()[0]
+    monkeypatch.setattr(gather, "BIGHT_LAT", ring_lat.tolist())
+    monkeypatch.setattr(gather, "BIGHT_LON", ring_lon.tolist())
+    monkeypatch.setattr(gather, "edl_token", lambda: None)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["gather.py", "--repo", str(tmp_path / "built-collection"), "--cache", str(cache), "--region", "bight"],
+    )
+    gather.main()
+    summary = json.loads((cache / "summary-bight.json").read_text())
+    assert summary["region_lat"] == ring_lat.tolist()
+    assert summary["exact_polygon_expected"] > 0
+    assert summary["exact_polygon_missed"] == 0
+    assert summary["cmr_granules"] is None
+    assert (cache / "observations-bight.npz").exists()
+    assert (cache / "summary.json").read_text() == "rectangle summary"
+    assert (cache / "observations.npz").read_bytes() == b"rectangle observations"
+
+
+def test_showcase_refuses_to_write_results_with_missing_observations(tmp_path, built_pruning_collection, monkeypatch):
+    from dataclasses import replace
+    from docs.figures import gather
+
+    cache = tmp_path / "figure-cache"
+    cache.mkdir()
+    ring_lat, ring_lon = _nonconvex_query_regions()[0]
+    original_query = gather.run_collection_query
+
+    def omit_observations(*args, **kwargs):
+        result = original_query(*args, **kwargs)
+        return replace(result, producer_granule_id=result.producer_granule_id[:0],
+                       source_i=result.source_i[:0], source_j=result.source_j[:0])
+
+    monkeypatch.setattr(gather, "BIGHT_LAT", ring_lat.tolist())
+    monkeypatch.setattr(gather, "BIGHT_LON", ring_lon.tolist())
+    monkeypatch.setattr(gather, "edl_token", lambda: None)
+    monkeypatch.setattr(gather, "run_collection_query", omit_observations)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["gather.py", "--repo", str(tmp_path / "built-collection"), "--cache", str(cache), "--region", "bight"],
+    )
+    with pytest.raises(RuntimeError, match="missing observations"):
+        gather.main()
+    assert not (cache / "summary-bight.json").exists()
+    assert not (cache / "observations-bight.npz").exists()
 
 
 def test_built_collection_prunes_each_stage_and_preserves_spherical_observations(built_pruning_collection, stare):

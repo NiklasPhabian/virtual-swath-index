@@ -61,7 +61,7 @@ sea surface temperature: 331 granules, 1,324 chunks, 6.8 GB of stored chunks.
 For a convex region off Santa Barbara, California, with no time filter, the
 index kept **3 granules and 3 chunks** using metadata alone, and the query
 returned **176,930** observations. An independent spherical-polygon oracle
-read the three candidate granules in full and expected **174,428**
+read the three candidate granules in full and expected **174,429**
 exact-polygon observations, with **zero misses**. The oracle did not read the
 other 328 granules; NASA CMR's polygon search independently names the same
 three. The selected chunks hold **14.6 MB**, 0.2% of the day, and 86% of that

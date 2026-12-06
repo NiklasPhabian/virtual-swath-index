@@ -114,7 +114,7 @@
     <img src="images/showcase-result.png" alt="Two maps of sea surface temperature off Santa Barbara, California, for the satellite passes at 11:15 and 22:15 UTC. The later pass shows cold upwelled water along the coast and warmer water offshore; the earlier pass is mostly cloud.">
     <figcaption>Data: JPL/OBPG/RSMAS, GHRSST MODIS-Aqua L2P SST v2019.0, via NASA PO.DAAC, <a href="https://doi.org/10.5067/GHMDA-2PJ19">doi:10.5067/GHMDA-2PJ19</a>.</figcaption>
   </figure>
-  <p>An independent exact spherical-polygon check read the three candidate granules in full and expected 174,428 observations: all returned. The 2,502 extras lie in cells that straddle the region boundary. The check did not read the other 328 granules; for those the CMR comparison is the evidence. Details: <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md">evidence record</a>.</p>
+  <p>An independent spherical-polygon check read the three candidate granules in full and expected 174,429 observations: all returned. The 2,501 extras lie in cells that straddle the region boundary. The check did not read the other 328 granules; for those the CMR comparison is the evidence. Details: <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md">evidence record</a>.</p>
 </section>
 
 <section class="slide" id="slide-6" aria-labelledby="h-6" tabindex="-1">
@@ -146,7 +146,7 @@
       <h3>Open questions</h3>
       <ul>
         <li>Who should build covers? Here the client does, reading all geolocation once (about 27 s per granule). A provider could publish them next to DMR++.</li>
-        <li>Non-convex query polygons are supported; measuring them on real coastlines and watersheds remains future work.</li>
+        <li>A non-convex Southern California Bight query is shown in the backup slides; watersheds remain untested.</li>
         <li>Planning still opens every granule's metadata before pruning.</li>
         <li>One product (MODIS SST) and one grid (STARE) so far. The cover format is grid-agnostic; an S2 backend is planned, not built.</li>
         <li>xarray access is an explicit <code>subset(...)</code>, not <code>.sel()</code>.</li>
@@ -233,6 +233,16 @@
     <li>The store target is Icechunk only.</li>
   </ul>
   <p>Read more: <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/virtual-swath-walkthrough.md">walkthrough</a>, <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/virtual-swath-technical-note.md">technical note</a>, <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md">evidence record</a>, <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/notebooks/chunk-covers.ipynb">chunk-covers notebook</a>.</p>
+</section>
+
+<section class="slide backup" id="slide-14" aria-labelledby="h-14" tabindex="-1">
+  <span class="tag">Backup G</span>
+  <h2 id="h-14">Backup: a non-convex coastline query</h2>
+  <figure>
+    <img src="images/showcase-coastline.png" alt="Daytime sea surface temperature in a non-convex polygon off Southern California, with an offshore notch and the coastline.">
+    <figcaption>One run: 3 of 331 granules and 3 of 1,324 chunks selected; 63,023 observations returned.</figcaption>
+  </figure>
+  <p>An independent polygon check found 61,435 observations in the three candidate granules and zero misses. CMR was not checked for this polygon, and the remaining granules were not read.</p>
 </section>
 
 <nav class="controls" aria-label="Slide navigation">

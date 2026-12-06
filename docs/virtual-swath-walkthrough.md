@@ -115,8 +115,8 @@ California (lat 32 to 36, lon -124 to -119) with no time filter.
 - The spatial index kept 3 of 331 granules and 3 of 1,324 chunks, from
   metadata alone. NASA CMR's polygon search names the same three granules.
 - The query returned 176,930 observations. An independent exact
-  spherical-polygon oracle on the three candidate granules expected 174,428
-  and found **zero misses**; 2,502 extras come from conservative cell
+  spherical-polygon oracle on the three candidate granules expected 174,429
+  and found **zero misses**; 2,501 extras come from conservative cell
   coverage.
 - The selected chunks are 14.6 MB of stored bytes, 0.2% of the day. 86% of
   that is latitude and longitude.

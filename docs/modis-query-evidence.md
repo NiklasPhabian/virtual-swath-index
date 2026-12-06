@@ -44,10 +44,10 @@ A region with no time filter, against the one-day collection (331 granules,
 | Granules kept by the spatial index | 3 of 331 |
 | Chunks selected | 3 of 1,324 |
 | Granules named by NASA CMR's polygon search for the same ring and day | the same 3 |
-| Exact-polygon observations in the three granules (148 + 64,864 + 109,416) | 174,428 |
+| Exact-polygon observations in the three granules (148 + 64,864 + 109,417) | 174,429 |
 | Observations returned | 176,930 |
 | Exact-polygon false negatives | 0 |
-| Extra observations from conservative cell coverage | 2,502 |
+| Extra observations from conservative cell coverage | 2,501 |
 | Stored bytes of the selected chunks | 14.57 MB of 6,762 MB (0.2%) |
 | of which latitude + longitude | 12.59 MB (86%) |
 | Decoded/kept over-fetch | 11.65 |
@@ -55,10 +55,13 @@ A region with no time filter, against the one-day collection (331 granules,
 
 What this does and does not show:
 
+- A full-granule recheck with a boundary-inclusive polygon oracle corrected
+  the original count of 174,428: it had excluded one observation exactly on
+  the western edge because of floating-point rounding. The query result
+  itself is unchanged.
 - The oracle read every pixel of the three candidate granules and tested
-  spherical point-in-polygon membership with great-circle edge normals,
-  without STARE. It checks chunk selection and pixel filtering inside those
-  granules.
+  spherical point-in-polygon membership on a gnomonic plane, without STARE.
+  It checks chunk selection and pixel filtering inside those granules.
 - The oracle did not read the other 328 granules. That the index was right
   to reject them is supported by an independent source, NASA CMR's own
   polygon search, which returns exactly the same three granules, not by a
@@ -72,6 +75,35 @@ numbers above to a JSON summary, and `docs/figures/make_figures.py` draws the
 figures from it.
 
 ![Chunk covers of one granule and a zoom on the cover cells](images/showcase-chunk-covers.png)
+
+## Non-convex Southern California Bight query
+
+The same one-day collection was queried with a hand-drawn, 14-vertex simple
+polygon following the ocean side of the Southern California coast, with a
+notch in its offshore edge. Edges are great circles; the region and pixel
+levels are 12 and 13, with no time filter. The exact coordinates are in
+`docs/figures/gather.py`.
+
+| Result | One run |
+| --- | ---: |
+| Granules selected | 3 of 331 |
+| Chunks selected | 3 of 1,324 |
+| Observations returned | 63,023 |
+| Exact-polygon observations in candidate granules | 61,435 |
+| Exact-polygon false negatives in candidate granules | 0 |
+| Stored bytes selected | 14,574,280 |
+
+The independent boundary-inclusive gnomonic polygon oracle read all pixels
+of the three candidate granules. It did not read the other 328 granules, and
+the CMR cross-check was skipped for this non-convex polygon. Thus the
+zero-miss result does not independently verify granule pruning. The
+daytime pass at 22:15 UTC contributed 38,310 returned observations.
+
+![Daytime SST in the non-convex Southern California Bight query](images/showcase-coastline.png)
+
+Run `docs/figures/gather.py` with `--region bight` to write the separate
+`summary-bight.json` and `observations-bight.npz` files. Draw the figure with
+`docs/figures/make_figures.py --only coastline` using that cache.
 
 ## The three-granule query
 
@@ -163,6 +195,17 @@ polygon oracle and not a new timing measurement.
 | 331-granule build (one UTC day, one run) | 8,852.29 s measured by monotonic clock; 7 h 22 m 58 s whole-process wall time (difference not diagnosed) |
 | 331-granule reopened index | 331 unique granules, 331 matching groups; 298 arrays of shape (1, 2030, 1354) with chunks (1, 1015, 677) and 33 of shape (1, 2040, 1354) with chunks (1, 1020, 677) |
 | 331-granule query | 2 of 331 granules and 2 of 8 candidate chunks selected; 9,980 observations returned; 25.14 s total |
+| 1,331-granule build (four UTC days, checkpointed) | All 1,331 selected sources admitted; the final resumed attempt took 10,028.57 s from its 900-granule checkpoint, not the total build time |
+| 1,331-granule reopened index | 1,331 unique IDs and matching groups; stored index-array chunks: 3,474,250 bytes |
+| 1,331-granule repository | 213,047,911 logical bytes; 327,553,024 allocated bytes, including retained checkpoint snapshot history |
+| 1,331-granule final attempt | 1,374,376 KiB peak RSS; repository and root open 0.147 s; query 28.86 s, including 19.21 s source fetch |
+| 1,331-granule query | 2 of 1,331 granules and 2 of 8 candidate chunks selected; 9,980 observations returned |
+
+The four-day collection had 1,196 SST arrays of shape `(1, 2030, 1354)`
+and chunks `(1, 1015, 677)`, 133 of shape `(1, 2040, 1354)` and chunks
+`(1, 1020, 677)`, and 2 of shape `(1, 2010, 1354)` and chunks
+`(1, 1005, 677)`. No selected granule was rejected; the run did not evaluate
+granules outside its discovery limit.
 
 Selected stored chunk sizes for this query (the 30-granule timing run and the
 331-granule run record the same values):
@@ -175,7 +218,10 @@ Selected stored chunk sizes for this query (the 30-granule timing run and the
 | Longitude | 4,604,577 |
 | Quality level | 81,772 |
 
-In the 331-granule run, source-chunk fetching accounted for 18.56 s of the
+In the 1,331-granule run, the selected per-array stored bytes were the same
+as in the table above. A separate replay of 10 cached source chunks took
+9.41 s and reproduced the observations and chunk masks. In the 331-granule
+run, source-chunk fetching accounted for 18.56 s of the
 query; a separate replay with cached compressed chunks took 8.47 s. The
 30-granule run recorded 18.26 s fetching and 6.09 s for the separate replay,
 with a 24.57 s query. Decoded/kept over-fetch across all arrays was 137.71 in
@@ -184,9 +230,9 @@ both.
 ## Limitations
 
 - The zero-false-negative oracle was run on the three-granule build only. The
-  331-granule run reproduced the same 9,980-observation result and checked
+  331- and 1,331-granule runs reproduced the same 9,980-observation result and checked
   that cached replay returned identical observations and chunk masks, but did
-  not recompute the oracle across all 331 sources.
+  not recompute the oracle across all their sources.
 - Chunk sizes are stored-byte lengths of selected chunks, not measured network
   transfer. Fetch time includes storage-backend overhead; replay includes
   decoding, filtering and local metadata I/O but not source fetches. Caching
@@ -194,9 +240,10 @@ both.
   measurement.
 - Each timing is one run on one machine, without a distribution; do not
   compare it with other systems.
-- A four-day build of 1,331 granules failed after a network interruption and
-  produced no index, query or size measurement. Month-scale builds, other
-  source layouts, thousands-granule metadata costs and network throughput are
-  unverified.
+- The four-day build required several restarts after network failures. Its
+  reported build time and peak RSS describe only the final attempt, not the
+  whole interrupted build; retained snapshots make repository size unsuitable
+  for direct comparison with the single-commit run. Month-scale builds,
+  other products and remote-index costs remain unverified.
 - The query interface reads SST only, and results were recorded with raw (not
   decoded) values and default filter options.

@@ -21,6 +21,11 @@ finds no missed observation. Outlines are the real stored covers.*
 
 ![Sea surface temperature observations returned for the region from two satellite passes.](docs/images/showcase-result.png)
 
+A non-convex Southern California Bight query returned 63,023 observations;
+an independent check on its three candidate granules found zero misses.
+
+![Daytime sea surface temperature in a non-convex region off Southern California.](docs/images/showcase-coastline.png)
+
 The idea in four pictures: [the problem](docs/images/showcase-one-day.png),
 [the index](docs/images/showcase-chunk-covers.png),
 [the selection](docs/images/showcase-selection.png) and

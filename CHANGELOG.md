@@ -20,6 +20,9 @@ tests missed them.
 ### Showcase
 
 #### Added
+- A non-convex Southern California Bight query and daytime SST figure.
+  An independent polygon oracle found zero missed observations in its three
+  candidate granules; the other granules were not independently checked.
 - A full-day, space-only query on the 331-granule collection as the headline
   evidence: 3 of 331 granules and 3 of 1,324 chunks selected, 176,930
   observations returned, zero misses against an exact spherical-polygon
@@ -55,6 +58,12 @@ tests missed them.
   choosing an execution mode or following conditional wrappers.
 
 #### Fixed
+- The showcase's original polygon oracle excluded one observation exactly on
+  the western boundary because of floating-point rounding. A generalized,
+  boundary-inclusive oracle exposed the discrepancy in cached results and a
+  full-granule recheck confirmed it; earlier checks had no boundary case.
+  The expected count is 174,429 rather than 174,428; returned observations
+  and the zero-miss result are unchanged.
 - Collection builds stopped on transient source-read failures, including an
   HTTP 403 that succeeded on a later restart. Found during a checkpointed
   large-collection build; earlier tests covered manual resume after failure

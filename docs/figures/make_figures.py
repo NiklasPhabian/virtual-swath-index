@@ -249,6 +249,46 @@ def fig_result(s, obs):
     plt.close(fig)
 
 
+def fig_coastline(s, obs):
+    lat, lon, sst = obs["lat"], obs["lon"], obs["sst"]
+    granule = obs["granule"].astype(str)
+    quality = obs["quality"].astype(float)
+    daytime = [gid for gid in s["per_granule"] if "-D-v" in gid]
+    if not daytime:
+        raise ValueError("the coastline query has no daytime pass")
+    gid = max(daytime, key=lambda g: s["per_granule"][g]["returned"])
+    pick = granule == gid
+    good = pick & (quality >= 4)
+    if not good.any():
+        raise ValueError("the daytime pass has no high-quality SST observations")
+    lo, hi = np.percentile(sst[good] - 273.15, [2, 98])
+    extent = (min(s["region_lon"]) - 0.4, max(s["region_lon"]) + 0.4,
+              min(s["region_lat"]) - 0.4, max(s["region_lat"]) + 0.4)
+    fig = plt.figure(figsize=(16, 9))
+    fig.suptitle("A non-convex coastline query: Southern California Bight",
+                 fontsize=24, fontweight="bold", y=0.96)
+    ax = fig.add_axes([0.06, 0.12, 0.78, 0.76], projection=ccrs.PlateCarree())
+    ax.set_extent(extent, crs=PC)
+    land(ax, "10m")
+    ax.scatter(lon[pick & ~good], lat[pick & ~good], s=0.9, color="#c9d1d9", transform=PC, zorder=2,
+               rasterized=True, linewidths=0)
+    sc = ax.scatter(lon[good], lat[good], c=sst[good] - 273.15, s=1.2, cmap="turbo",
+                    vmin=lo, vmax=hi, transform=PC, zorder=3, rasterized=True, linewidths=0)
+    ring(ax, s, color=INK, linewidth=2.2, zorder=8)
+    ax.set_title(f"Daytime pass at {gid[8:10]}:{gid[10:12]} UTC: {s['per_granule'][gid]['returned']:,} observations")
+    gl = ax.gridlines(draw_labels=True, linewidth=0.3, color=GREY, x_inline=False, y_inline=False)
+    gl.top_labels = gl.right_labels = False
+    cax = fig.add_axes([0.87, 0.23, 0.015, 0.52])
+    fig.colorbar(sc, cax=cax, label="sea surface temperature (°C)")
+    fig.text(0.5, 0.025, f"Across {s['n_granules_candidate']} candidate granules, an independent polygon check "
+             f"found {s['exact_polygon_expected']:,} exact observations and {s['exact_polygon_missed']} missed.\n"
+             "Colour: best quality (level 4-5); grey: lower quality. "
+             "GHRSST MODIS-Aqua L2P v2019.0 via NASA PO.DAAC, doi:10.5067/GHMDA-2PJ19.",
+             ha="center", fontsize=12, color="#41566b")
+    fig.savefig(OUT / "showcase-coastline.png", facecolor="white")
+    plt.close(fig)
+
+
 def fig_payoff(s):
     selected, total = s["selected_stored_bytes"], s["total_stored_bytes"]
     sel_b, tot_b = sum(selected.values()), sum(total.values())
@@ -310,6 +350,10 @@ def main():
         fig_result(s, obs)
     if "payoff" in args.only:
         fig_payoff(s)
+    if "coastline" in args.only:
+        bight = json.loads((Path(args.cache) / "summary-bight.json").read_text())
+        bight_obs = np.load(Path(args.cache) / "observations-bight.npz", allow_pickle=True)
+        fig_coastline(bight, bight_obs)
 
 
 if __name__ == "__main__":
