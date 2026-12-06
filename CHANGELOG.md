@@ -5,6 +5,18 @@ tests missed them.
 
 ## Unreleased
 
+### Query regions
+
+#### Added
+- Queries accept non-convex simple spherical polygons with great-circle edges,
+  no holes, either orientation, and fitting in one hemisphere. Pixel matching
+  remains conservative by STARE cell; chunk building still uses convex covers.
+
+#### Fixed
+- Non-convex query regions were rejected by the convex chunk-cover backend.
+  This surfaced when an L-shaped query was attempted; earlier query tests
+  used only convex regions and did not exercise concavities.
+
 ### Showcase
 
 #### Added

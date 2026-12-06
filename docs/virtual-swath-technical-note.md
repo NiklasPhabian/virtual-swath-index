@@ -97,9 +97,11 @@ shards named after STARE cells. It keeps the hierarchical cover as the common
 spatial language but attaches it to physical chunks of the unchanged archive
 instead of rewriting or duplicating it.
 
-Open questions that follow directly from the measurement: query regions must
-currently be convex; query planning still opens every granule's metadata
-before pruning; and most bytes read are geolocation. Storing one STARE
+Queries accept simple spherical polygons with great-circle edges, no holes,
+either orientation, and fitting in one hemisphere. Matching is conservative
+by STARE cell. Open questions that follow directly from the measurement:
+query planning still opens every granule's metadata before pruning, and most
+bytes read are geolocation. Storing one STARE
 identifier per pixel instead was tried and was not smaller than the
 coordinates; a more compact geolocation encoding is untested.
 

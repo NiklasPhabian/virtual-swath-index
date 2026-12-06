@@ -50,6 +50,26 @@ def test_stare_region_cover_is_canonical_and_matches_oracle(stare, oracle):
     assert np.array_equal(got, oracle.convex_cover(lat, lon, 8))
 
 
+def test_stare_query_cover_handles_concavity_orientation_and_convex_parity(stare):
+    from virtualizarr_dggs.query import pixels_in_region
+
+    lat = np.array([0.0, 0.0, 1.0, 1.0, 3.0, 3.0])
+    lon = np.array([0.0, 4.0, 4.0, 1.0, 1.0, 0.0])
+    region = stare.query_cover(lat, lon, 10)
+    np.testing.assert_array_equal(region, stare.query_cover(lat[::-1], lon[::-1], 10))
+    np.testing.assert_array_equal(
+        pixels_in_region(np.array([0.5, 0.5, 2.0, 2.0]), np.array([0.5, 3.0, 0.5, 2.0]),
+                         region, scheme=stare, level=13),
+        [True, True, True, False],
+    )
+    convex_lat = np.array([0.0, 0.0, 1.0, 1.0])
+    convex_lon = np.array([0.0, 1.0, 1.0, 0.0])
+    np.testing.assert_array_equal(
+        stare.query_cover(convex_lat, convex_lon, 10),
+        stare.region_cover(convex_lat, convex_lon, 10),
+    )
+
+
 @pytest.mark.parametrize("level", [-1, 28, 3.0, True])
 def test_stare_refuses_bad_level(stare, level):
     with pytest.raises(ValueError):

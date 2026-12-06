@@ -146,7 +146,7 @@
       <h3>Open questions</h3>
       <ul>
         <li>Who should build covers? Here the client does, reading all geolocation once (about 27 s per granule). A provider could publish them next to DMR++.</li>
-        <li>Query regions must be convex today. Coastlines and watersheds need non-convex covers.</li>
+        <li>Non-convex query polygons are supported; measuring them on real coastlines and watersheds remains future work.</li>
         <li>Planning still opens every granule's metadata before pruning.</li>
         <li>One product (MODIS SST) and one grid (STARE) so far. The cover format is grid-agnostic; an S2 backend is planned, not built.</li>
         <li>xarray access is an explicit <code>subset(...)</code>, not <code>.sel()</code>.</li>
@@ -229,7 +229,7 @@
     <li>One product, one day, one region for the headline numbers; not a benchmark and not a general proof.</li>
     <li>Covers are conservative under the builder's assumptions: interior pixels must not lie further outside the hull of the chunk boundary than the margin. A simulated bow-tie swath is tested.</li>
     <li>Membership is by STARE cell, so a few observations just outside the polygon are returned.</li>
-    <li>Query regions must be convex rings, listed counter-clockwise.</li>
+    <li>Query regions are simple spherical polygons with great-circle edges, no holes, either orientation, and must fit in one hemisphere.</li>
     <li>The store target is Icechunk only.</li>
   </ul>
   <p>Read more: <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/virtual-swath-walkthrough.md">walkthrough</a>, <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/virtual-swath-technical-note.md">technical note</a>, <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md">evidence record</a>, <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/notebooks/chunk-covers.ipynb">chunk-covers notebook</a>.</p>

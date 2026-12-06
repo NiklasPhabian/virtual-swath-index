@@ -1,4 +1,4 @@
-"""Scheme protocol (spec §3): point → cell, cell → position span, convex ring → cover."""
+"""Scheme protocol: point → cell, cell → position span, and polygon → cover."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ class Scheme(Protocol):
     def spans(self, cells: np.ndarray) -> np.ndarray: ...
 
     def region_cover(self, lat: np.ndarray, lon: np.ndarray, level: int) -> np.ndarray: ...
+
+    def query_cover(self, lat: np.ndarray, lon: np.ndarray, level: int) -> np.ndarray: ...
 
     def cell_radius(self, level: int) -> float:
         """Upper bound, in radians, on the circumradius of any level-`level` cell."""

@@ -88,8 +88,9 @@ any metadata mismatch instead of repairing it.
 *Schematic, not to scale. The chunk counts mirror the three-granule example
 in section 5.*
 
-A query supplies a region (a convex ring, listed counter-clockwise) and
-optionally an inclusive UTC window. It then:
+A query supplies a simple spherical polygon with great-circle edges, no
+holes, and fitting in one hemisphere. Either ring orientation is accepted.
+It can also supply an inclusive UTC window. The query then:
 
 1. rejects granules whose time bounds miss the window;
 2. rejects chunks whose time bounds miss the window or whose covers share no

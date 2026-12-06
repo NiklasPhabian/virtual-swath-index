@@ -44,6 +44,41 @@ def _inside_spherical_convex_polygon(lat, lon, ring_lat, ring_lon):
     return np.all((points @ edge_normals.T) * orientation >= 0.0, axis=-1)
 
 
+def _inside_spherical_polygon(lat, lon, ring_lat, ring_lon):
+    vertices = _unit_sphere_points(ring_lat, ring_lon)
+    center = vertices.sum(axis=0)
+    center /= np.linalg.norm(center)
+    east = np.cross([0.0, 0.0, 1.0], center)
+    east /= np.linalg.norm(east)
+    north = np.cross(center, east)
+
+    def project(points):
+        scale = points @ center
+        valid = scale > 0
+        return (np.divide(points @ east, scale, out=np.zeros_like(scale), where=valid),
+                np.divide(points @ north, scale, out=np.zeros_like(scale), where=valid), valid)
+
+    x, y, valid = project(_unit_sphere_points(lat, lon))
+    ring_x, ring_y, ring_valid = project(vertices)
+    assert ring_valid.all()
+    inside = np.zeros(np.shape(x), dtype=bool)
+    for x1, y1, x2, y2 in zip(ring_x, ring_y, np.roll(ring_x, -1), np.roll(ring_y, -1), strict=True):
+        if y1 != y2:
+            inside ^= ((y1 > y) != (y2 > y)) & (x < (x2 - x1) * (y - y1) / (y2 - y1) + x1)
+    return inside & valid
+
+
+def _nonconvex_query_regions():
+    lat = np.array([30.00, 30.00, 30.08, 30.08, 30.20, 30.20])
+    lon = np.array([-120.00, -119.75, -119.75, -119.93, -119.93, -120.00])
+    angle = np.arange(10) * (2 * np.pi / 10)
+    radius = np.where(np.arange(10) % 2 == 0, 0.1, 0.04)
+    return [
+        (lat, lon),
+        (30.12 + radius * np.sin(angle), -119.84 + radius * np.cos(angle)),
+    ]
+
+
 @pytest.fixture(params=["native_store", "native_store_l2p"])
 def covered_root(request, stare):
     repo, _ = request.getfixturevalue(request.param)
@@ -84,6 +119,24 @@ def test_run_query_has_no_false_negatives_and_consistent_counts(covered_root, st
     assert rep.bytes_decoded == rep.pixels_fetched * root[ARR].dtype.itemsize
     assert rep.overfetch == rep.bytes_decoded / rep.bytes_kept >= 1.0
     assert rep.query_seconds >= 0.0
+
+
+@pytest.mark.parametrize(("region_lat", "region_lon"), _nonconvex_query_regions(), ids=["l-shape", "star"])
+def test_run_query_nonconvex_regions_keep_exact_polygon_pixels(covered_root, stare, region_lat, region_lon):
+    _, root = covered_root
+    result = demo_query.run_query(root, ARR, region_lat, region_lon, scheme=stare, region_level=12, pixel_level=13)
+    lat, lon = root["lat"][:], root["lon"][:]
+    exact = _inside_spherical_polygon(lat, lon, region_lat, region_lon)
+    region = stare.query_cover(region_lat, region_lon, 12)
+    matches = q.pixels_in_region(lat, lon, region, scheme=stare, level=13)
+    covers = ChunkCovers.open(root, ARR)
+    selected = np.zeros(lat.shape, dtype=bool)
+    for k in np.flatnonzero(result.chunk_mask.ravel()):
+        selected[covers.meta.chunk_slice(int(k))] = True
+    assert exact.any()
+    assert matches[exact].all()
+    assert selected[exact].all()
+    assert result.false_negatives == 0
 
 
 def test_overfetch_is_at_least_one_for_highly_compressible_data(native_store_constant, stare):
@@ -293,6 +346,30 @@ def test_built_collection_prunes_each_stage_and_preserves_spherical_observations
         assert result.n_granules_considered == granules
         assert result.n_chunks_total == total
         assert result.n_chunks_selected == selected
+
+
+def test_nonconvex_collection_query_and_lazy_subset_preserve_oracle_pixels(built_pruning_collection, stare):
+    from virtualizarr_dggs.xarray import open_collection
+
+    root, datasets = built_pruning_collection
+    lat, lon = _nonconvex_query_regions()[0]
+    kwargs = dict(region_level=12, pixel_level=13)
+    eager = q.run_collection_query(root, lat, lon, scheme=stare, **kwargs)
+    lazy = open_collection(root, scheme=stare).subset(lat, lon, **kwargs).compute()
+    keep = lazy["matches"].values
+    np.testing.assert_array_equal(lazy["producer_granule_id"].values[keep], eager.producer_granule_id)
+    np.testing.assert_array_equal(lazy["source_i"].values[keep], eager.source_i)
+    np.testing.assert_array_equal(lazy["source_j"].values[keep], eager.source_j)
+    observed = set(zip(eager.producer_granule_id.tolist(), eager.source_i.tolist(), eager.source_j.tolist()))
+    expected = set()
+    for name, ds in datasets.items():
+        inside = _inside_spherical_polygon(ds["lat"].values, ds["lon"].values, lat, lon)
+        for i, j in np.argwhere(inside):
+            expected.add((name, int(i), int(j)))
+            assert eager.chunk_masks[name][0, i // 20, j // 15]
+    assert expected
+    assert {name for name, _, _ in expected} == {"near", "late"}
+    assert expected <= observed
 
 
 def test_collection_query_reports_selected_stored_bytes(built_pruning_collection, stare):

@@ -61,8 +61,9 @@ This is research code, not a released or general-purpose package.
   NASA's CMR polygon search names the same three granules (see the evidence
   record). Whether the approach holds for other products, layouts or at
   larger scale is unverified.
-- Query regions must be convex rings given counter-clockwise; anything else is
-  refused. Non-convex regions such as coastlines are not supported yet.
+- Query regions may be non-convex: they must be simple spherical polygons
+  with great-circle edges, no holes, and fit in one hemisphere. Either
+  orientation is accepted.
 - Current layout: only the MODIS SST collection layout is supported.
 - Not implemented: the S2 backend and automatic indexed selection through
   xarray. In xarray, use `open_collection(...).subset(...)` explicitly;
@@ -81,7 +82,7 @@ session = repo.readonly_session("main")
 root = zarr.open_group(session.store, mode="r")
 covers = ChunkCovers.open(root, "sea_surface_temperature")
 # region_spans: canonical (n, 2) uint64 spans in the store's DGGS position space,
-# e.g. ruststare.convex_cover(lat, lon, level) for a STARE store.
+# e.g. ruststare.polygon_cover(lat, lon, level) for a STARE store.
 mask = covers.intersecting(region_spans, "stare")   # bool over the chunk grid
 ```
 
@@ -121,9 +122,8 @@ The STARE backend requires the separately licensed
 (`GPL-2.0-only`). The MIT license does not relicense those bindings or remove
 GPL obligations that may apply to an integrated distribution.
 Use RustSTARE commit
-[`ffebe13`](https://github.com/SpatioTemporal/RustSTARE/commit/ffebe13) or later;
-older releases may reject fine convex polygons because of the convexity
-tolerance.
+[`b735d8b`](https://github.com/SpatioTemporal/RustSTARE/commit/b735d8b) or later
+for non-convex polygon covers and their validation.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e ".[test]" maturin
@@ -269,7 +269,10 @@ If the build was published but the subsequent query was interrupted, use
 .venv/bin/pip install -e ".[demo,xarray]"
 ```
 
-The region is a convex ring listed counter-clockwise. The example region and
+The region is a simple spherical polygon with great-circle edges, no holes,
+and must fit in one hemisphere; either orientation is accepted. Matching is
+conservative by STARE cell, so it can return observations outside the exact
+polygon. The example region and
 interval are the South Atlantic ring and 00:04-00:06
 UTC window documented in
 [MODIS query evidence](docs/modis-query-evidence.md) for the fixed

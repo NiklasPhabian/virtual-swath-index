@@ -277,7 +277,7 @@ def _plan_collection_query(
     end_ns = _time_ns(end) if end is not None else None
     if start_ns is not None and end_ns is not None and start_ns > end_ns:
         raise ConventionError("query start is after query end")
-    region = scheme.region_cover(
+    region = scheme.query_cover(
         np.asarray(region_lat, dtype=np.float64),
         np.asarray(region_lon, dtype=np.float64),
         region_level,

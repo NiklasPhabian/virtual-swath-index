@@ -43,8 +43,8 @@ def run_query(group: zarr.Group, array: str, region_lat, region_lon, *, scheme: 
     t0 = time.perf_counter()
     covers = ChunkCovers.open(group, array)
     meta = covers.meta
-    region = scheme.region_cover(np.asarray(region_lat, dtype=np.float64), np.asarray(region_lon, dtype=np.float64),
-                                 region_level)
+    region = scheme.query_cover(np.asarray(region_lat, dtype=np.float64), np.asarray(region_lon, dtype=np.float64),
+                                region_level)
     mask = covers.intersecting(region, scheme)
     lat_name, lon_name = meta.geolocation["lat"], meta.geolocation["lon"]
     data = read_chunks(group, meta, mask, (array, lat_name, lon_name))
