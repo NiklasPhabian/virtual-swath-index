@@ -4,3 +4,17 @@
 __pycache__/
 *.egg-info/
 .hypothesis/
+
+# Local-only project management and agent material: deliberately not published.
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.agents/
+.beads/
+.beads-credential-key
+.claude/
+.codex/
+.dolt/
+.superpowers/
+docs/superpowers/
+docs/2026-*.md
