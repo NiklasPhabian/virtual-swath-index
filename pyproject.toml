@@ -6,8 +6,13 @@ build-backend = "hatchling.build"
 name = "virtualizarr-dggs"
 version = "0.0.1"
 description = "DGGS chunk covers for virtual zarr stores over swath data"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.11"
 dependencies = ["numpy>=2", "zarr>=3.1", "icechunk>=2"]
+
+[project.urls]
+Repository = "https://github.com/NiklasPhabian/virtual-swath-index"
 
 [project.optional-dependencies]
 test = ["pytest", "hypothesis>=6"]

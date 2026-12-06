@@ -1,5 +1,17 @@
 # Third-party notices
 
+## RustSTARE integration
+
+The STARE backend imports the separately distributed
+[`ruststare` bindings](https://github.com/SpatioTemporal/RustSTARE), which are
+licensed under `GPL-2.0-only`. They are not included in this repository.
+This project's MIT license covers its own code, not RustSTARE. Distribution
+of a combined work must comply with the applicable GPL terms; separate
+repositories or installation steps do not by themselves establish that a
+combination is exempt.
+
+## STAREPandas
+
 The distinct-value filtering approach in `virtualizarr_dggs/spans.py` was
 inspired by
 [STAREPandas `speedy_subset`](https://github.com/SpatioTemporal/STAREPandas/blob/ab50ce7fc08cf2ec9af3353a15ac5c586e1a9109/starepandas/tools/spatial_conversions.py#L557).

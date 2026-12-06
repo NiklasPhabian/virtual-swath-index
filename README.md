@@ -83,6 +83,15 @@ current limitations are specified in
 
 ## Development
 
+### License
+
+This project's independently authored Python code is MIT-licensed; see
+[LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The STARE backend requires the separately licensed
+[RustSTARE](https://github.com/SpatioTemporal/RustSTARE) bindings
+(`GPL-2.0-only`). The MIT license does not relicense those bindings or remove
+GPL obligations that may apply to an integrated distribution.
+
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e ".[test]" maturin
 # With a sibling RustSTARE checkout, build its Python bindings into this venv:
