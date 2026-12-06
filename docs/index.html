@@ -40,11 +40,19 @@
   </header>
   <main>
     <figure>
-      <a href="images/virtual-swath-overview.svg" aria-label="Open the full-size conceptual diagram">
-        <img src="images/virtual-swath-overview.svg" width="1440" height="650" alt="Overlapping swath granules remain separate archival files. A virtual collection holds byte-range references and per-chunk spatial and temporal summaries. A region and time query selects whole chunks, then filters their observations locally.">
+      <a href="images/showcase-selection.png" aria-label="Open the full-size selection map">
+        <img src="images/showcase-selection.png" width="1600" height="900" alt="World map of one day of MODIS-Aqua swath granules. For a small region off California the spatial index keeps 3 of 331 granules and 3 of 1,324 chunks.">
       </a>
-      <figcaption>A queryable collection, not a stitched or regridded mosaic. Geometry and selection
-        are schematic; the covers are conservative under the builder's documented assumptions.</figcaption>
+      <figcaption>One day of MODIS-Aqua sea surface temperature: 331 granules, 1,324 chunks, 6.8 GB. For a
+        region off Santa Barbara, with no time filter, the index keeps 3 chunks (14.6 MB) using metadata
+        alone. Outlines are the real stored covers.</figcaption>
+    </figure>
+    <figure>
+      <a href="images/showcase-result.png" aria-label="Open the full-size result map">
+        <img src="images/showcase-result.png" width="1600" height="900" alt="Sea surface temperature observations returned for the region from two satellite passes.">
+      </a>
+      <figcaption>The 176,930 observations returned. An independent exact-polygon check on the candidate
+        granules found none missed.</figcaption>
     </figure>
     <div class="reading">
       <section>
@@ -54,9 +62,9 @@
       </section>
       <section>
         <h2>The evidence</h2>
-        <p>A recorded three-granule MODIS query selected 2 of 8 candidate chunks and returned
-          9,980 observations. An independent spherical-polygon oracle found zero misses
-          for that case, with 409 conservative extras.
+        <p>A recorded space-only query over one day selected 3 of 331 granules and 3 of 1,324
+          chunks, and returned 176,930 observations. An independent spherical-polygon oracle on the
+          candidate granules found zero misses, and NASA CMR names the same three granules.
           <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md">Parameters, reproduction and caveats</a>.</p>
       </section>
       <section>

@@ -56,7 +56,20 @@ shows the complete setup and how to select matches.
 
 ## What was measured
 
-For one MODIS-Aqua sea-surface-temperature query, a three-granule collection
+The headline measurement is a space-only query over one day of MODIS-Aqua
+sea surface temperature: 331 granules, 1,324 chunks, 6.8 GB of stored chunks.
+For a convex region off Santa Barbara, California, with no time filter, the
+index kept **3 granules and 3 chunks** using metadata alone, and the query
+returned **176,930** observations. An independent spherical-polygon oracle
+read the three candidate granules in full and expected **174,428**
+exact-polygon observations, with **zero misses**. The oracle did not read the
+other 328 granules; NASA CMR's polygon search independently names the same
+three. The selected chunks hold **14.6 MB**, 0.2% of the day, and 86% of that
+is latitude and longitude rather than measurements.
+
+![The three kept granules and chunks on a world map of the day's granule covers](images/showcase-selection.png)
+
+An earlier, smaller measurement follows. For one MODIS-Aqua sea-surface-temperature query, a three-granule collection
 was queried for an ocean region and a two-minute observation-time window.
 The time window excluded one granule; the query selected **2 of 8** candidate
 chunks from the other two. It returned **9,980** observations.
@@ -77,6 +90,17 @@ Timings are individual runs, not a comparative benchmark. See the
 parameters, reproduction commands and full qualifications.
 
 ## Connections and next questions
+
+This work continues two earlier STARE ideas: sidecar files holding a STARE
+index per pixel, and STARE-PODS, which re-partitioned observations into
+shards named after STARE cells. It keeps the hierarchical cover as the common
+spatial language but attaches it to physical chunks of the unchanged archive
+instead of rewriting or duplicating it.
+
+Open questions that follow directly from the measurement: query regions must
+currently be convex; query planning still opens every granule's metadata
+before pruning; and most bytes read are geolocation, which a compact
+per-pixel index could replace.
 
 [Icechest](https://github.com/developmentseed/icechest/tree/d8a1d162ca9a2ed489001cf5ebdcd7afce690020)
 explores a related collection problem using Icechunk for arrays and Iceberg

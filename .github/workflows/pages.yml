@@ -6,7 +6,7 @@ on:
     paths:
       - docs/index.html
       - docs/virtual-swath-slides.html
-      - docs/images/virtual-swath-overview.svg
+      - docs/images/**
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -35,7 +35,7 @@ jobs:
           mkdir -p _site/images
           cp docs/index.html _site/index.html
           cp docs/virtual-swath-slides.html _site/slides.html
-          cp docs/images/virtual-swath-overview.svg _site/images/virtual-swath-overview.svg
+          cp docs/images/*.svg docs/images/showcase-*.png _site/images/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

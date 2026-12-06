@@ -8,6 +8,19 @@ tests missed them.
 ### Showcase
 
 #### Added
+- A full-day, space-only query on the 331-granule collection as the headline
+  evidence: 3 of 331 granules and 3 of 1,324 chunks selected, 176,930
+  observations returned, zero misses against an exact spherical-polygon
+  oracle on the candidate granules, and the same three granules named by
+  NASA CMR's polygon search. `docs/figures/gather.py` records it.
+- Four figures drawn from the real stored covers and that query
+  (`docs/figures/make_figures.py`, new `figures` extra): the day's granules,
+  the chunk covers with their triangular cells, the selection, the returned
+  SST, and what is read. The slide deck, README, walkthrough, technical note
+  and presentation page are rebuilt around them, with a short account of the
+  STARE sidecar and STARE-PODS lineage and of open questions.
+- A test that every pixel of a simulated MODIS-like bow-tie swath lies in
+  its chunk cover, for chunk boundaries that cut through scans.
 - A GitHub Pages presentation site and a conceptual figure showing separate
   source swaths, their virtual collection, and region/time chunk selection.
   The README and standalone slide deck reuse the same figure.
@@ -18,6 +31,23 @@ tests missed them.
   choosing an execution mode or following conditional wrappers.
 
 #### Fixed
+- The showcase query did not demonstrate spatial selection: its two-minute
+  window alone excluded all but two of 331 granules, so "2 of 331" was the
+  time filter's doing. Found in an independent review that asked what each
+  filter contributed; the evidence checks were about correctness of the
+  returned observations, not about which predicate did the pruning. The
+  windowed query is kept as a secondary example and labelled as such.
+- The README told users of bow-tie products to "pass all pixels", an option
+  `build` does not have, while the demo product (MODIS) is itself a bow-tie
+  product. Found by reading the claim against the API and the demo; no test
+  covered whisk-broom geometry. The statement now describes the actual
+  condition and a simulated bow-tie swath is tested.
+- Query regions must be convex and counter-clockwise (anything else is
+  refused), but the user-facing documents did not say so. Found by trying an
+  L-shaped region. Now stated in the README, walkthrough and slides.
+- The slide deck embedded its figures as base64, which made it a 1.3 MB file
+  that could not be reviewed in a diff. It now loads figures from
+  `docs/images/`, and the Pages workflow publishes that directory's figures.
 - Slide documentation links now use public GitHub URLs. Preparing the hosted
   deck exposed that relative links would point to files absent from the
   presentation site; earlier checks covered the repository copy, not a

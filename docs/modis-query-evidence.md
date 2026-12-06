@@ -2,9 +2,15 @@
 
 This is the evidence record behind the numbers in the
 [virtual swath walkthrough](virtual-swath-walkthrough.md) and the
-[chunk-covers notebook](../notebooks/chunk-covers.ipynb). It summarises two
+[chunk-covers notebook](../notebooks/chunk-covers.ipynb). It summarises
 verification runs made on 2026-12-05 and states what each does and does not
 show. Figures are historical single measurements, not a benchmark.
+
+The headline result is the
+[full-day, space-only query](#full-day-space-only-query-331-granules). The
+earlier three-granule query with a two-minute window is kept below; in it the
+time window alone already excludes all but two granules, so it says little
+about spatial selection.
 
 ## Data
 
@@ -20,7 +26,54 @@ Temperature from MODIS on the NASA Aqua satellite (GDS2), version 2019.0,
 Jet Propulsion Laboratory, 2020. Accessed through NASA PO.DAAC on 2026-12-05.
 [doi:10.5067/GHMDA-2PJ19](https://doi.org/10.5067/GHMDA-2PJ19).
 
-## The query
+## Full-day, space-only query (331 granules)
+
+A region with no time filter, against the one-day collection (331 granules,
+1,324 chunks, 6.76 GB of stored chunks across the five arrays).
+
+| Parameter | Value |
+| --- | --- |
+| Region ring (latitude, longitude pairs) | (32, -124), (32, -119), (36, -119), (36, -124), off Santa Barbara, California |
+| Edges | great circles (spherical polygon) |
+| Observation-time window | none (whole collection, 2024-06-15) |
+| Cover level of source chunks | 10, with dilation level 13 |
+| Region level / pixel level | 12 / 13 |
+
+| Result | Recorded |
+| --- | ---: |
+| Granules kept by the spatial index | 3 of 331 |
+| Chunks selected | 3 of 1,324 |
+| Granules named by NASA CMR's polygon search for the same ring and day | the same 3 |
+| Exact-polygon observations in the three granules (148 + 64,864 + 109,416) | 174,428 |
+| Observations returned | 176,930 |
+| Exact-polygon false negatives | 0 |
+| Extra observations from conservative cell coverage | 2,502 |
+| Stored bytes of the selected chunks | 14.57 MB of 6,762 MB (0.2%) |
+| of which latitude + longitude | 12.59 MB (86%) |
+| Decoded/kept over-fetch | 11.65 |
+| Planning (metadata only) / whole query | 3.9 s / 43.8 s, one run |
+
+What this does and does not show:
+
+- The oracle read every pixel of the three candidate granules and tested
+  spherical point-in-polygon membership with great-circle edge normals,
+  without STARE. It checks chunk selection and pixel filtering inside those
+  granules.
+- The oracle did not read the other 328 granules. That the index was right
+  to reject them is supported by an independent source, NASA CMR's own
+  polygon search, which returns exactly the same three granules, not by a
+  pixel-level recomputation.
+- Latitude and longitude make up 86% of the bytes read. They are fetched to
+  filter pixels and to place the observations.
+- Timings are one run on one machine.
+
+Reproduce with `docs/figures/gather.py` (see the README); it writes the
+numbers above to a JSON summary, and `docs/figures/make_figures.py` draws the
+figures from it.
+
+![Chunk covers of one granule and a zoom on the cover cells](images/showcase-chunk-covers.png)
+
+## The three-granule query
 
 | Parameter | Value |
 | --- | --- |

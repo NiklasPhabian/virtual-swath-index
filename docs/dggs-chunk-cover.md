@@ -160,7 +160,11 @@ the chunk's geolocation is a continuous image of its pixel rectangle, that
 its samples fit in one hemisphere (otherwise the build refuses), and that a
 pixel's footprint extends no further than the dilation from its centre.
 Observations whose true footprint exceeds that margin are not guaranteed to
-be covered.
+be covered. Boundary sampling is exact only when the chunk interior lies
+inside the hull of its boundary. Whisk-broom sensors such as MODIS break
+strict continuity where scans overlap at the swath edge; the test suite
+checks that every pixel of such a simulated swath stays inside its chunk
+cover, but stronger fold-over than the dilation margin is not guaranteed.
 
 ## Current limitations
 

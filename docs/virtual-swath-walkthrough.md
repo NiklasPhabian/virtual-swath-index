@@ -3,11 +3,11 @@
 How a region-and-time query over satellite swath files reads only the source
 chunks that can contain matches, without rewriting the archive.
 
-![Flow from source granules through virtual references and companion covers, region and time selection and pruning, to chosen chunks and filtered observations](images/virtual-swath-flow.svg)
+![World map of one day of MODIS-Aqua swath granules with a small query region off California](images/showcase-one-day.png)
 
-*Schematic, not to scale. Selected items have a solid thick outline and a check
-mark; pruned items a dashed outline and a cross, so the meaning does not depend
-on colour. The chunk counts mirror the recorded example in section 5.*
+*The problem. One day of one instrument is 331 granules; each has its own
+latitude and longitude for every pixel. Which chunks hold observations of the
+marked region?*
 
 ## 1. The swath and granule problem
 
@@ -45,6 +45,13 @@ interval comparisons, not actual STARE identifiers or a real query:
 | Chunk A | `[10, 20]` | Overlaps at `[18, 20]`: keep as a candidate |
 | Chunk B | `[30, 40]` | No overlap: reject spatially |
 
+![Chunk covers of one granule, and a zoom showing the triangular cells of two chunk covers and of the region cover](images/showcase-chunk-covers.png)
+
+*Real covers. Left: one granule and the covers of its four chunks. Right: the
+cells of two chunk covers and of the region cover. The lower chunk's cover
+overlaps the region's and is read; the upper chunk's cover stops short and is
+skipped.*
+
 An overlap does **not** mean every observation in the chunk is inside the
 region. A cover deliberately includes extra space, and even a finer cover
 cannot make part of a compressed physical chunk independently readable.
@@ -76,7 +83,13 @@ any metadata mismatch instead of repairing it.
 
 ## 4. Pruning and observation filtering
 
-A query supplies a region and an inclusive UTC window. It then:
+![Flow from source granules through virtual references and companion covers, region and time selection and pruning, to chosen chunks and filtered observations](images/virtual-swath-flow.svg)
+
+*Schematic, not to scale. The chunk counts mirror the three-granule example
+in section 5.*
+
+A query supplies a region (a convex ring, listed counter-clockwise) and
+optionally an inclusive UTC window. It then:
 
 1. rejects granules whose time bounds miss the window;
 2. rejects chunks whose time bounds miss the window or whose covers share no
@@ -90,9 +103,28 @@ read whole, the result of step 3 includes extra pixels; step 4 removes them.
 The remaining extras are those the DGGS cell footprint admits beyond the exact
 polygon.
 
-## 5. The measured MODIS example
+## 5. The measured MODIS examples
 
-Three MODIS-Aqua L2P SST granules (00:00, 00:05 and 00:10 UTC, 2024-06-15)
+**One day, space only.** A one-day collection (331 granules, 1,324 chunks,
+6.8 GB of stored chunks) was queried for a region off Santa Barbara,
+California (lat 32 to 36, lon -124 to -119) with no time filter.
+
+![The same world map with the three kept granules and their three kept chunks highlighted](images/showcase-selection.png)
+
+- The spatial index kept 3 of 331 granules and 3 of 1,324 chunks, from
+  metadata alone. NASA CMR's polygon search names the same three granules.
+- The query returned 176,930 observations. An independent exact
+  spherical-polygon oracle on the three candidate granules expected 174,428
+  and found **zero misses**; 2,502 extras come from conservative cell
+  coverage.
+- The selected chunks are 14.6 MB of stored bytes, 0.2% of the day. 86% of
+  that is latitude and longitude.
+
+![Sea surface temperature of the returned observations for two passes](images/showcase-result.png)
+
+![Bars comparing granules, chunks and bytes read with the day's total, and the composition of the bytes read](images/showcase-payoff.png)
+
+**Three granules, with a time window.** Three MODIS-Aqua L2P SST granules (00:00, 00:05 and 00:10 UTC, 2024-06-15)
 were built into one store and queried for a small ocean region
 (lat -38 to -34, lon 12.5 to 13.5) between 00:04 and 00:06 UTC.
 
@@ -118,7 +150,25 @@ general. Exact query, reproduction commands, tables and limitations are in the
 [chunk-covers notebook](../notebooks/chunk-covers.ipynb) walks through the
 mechanism.
 
-## 6. Future sketch: Hyrax and DMR++ (not implemented)
+## 6. Where this comes from
+
+Earlier STARE work answered the same question in two ways. *STARE sidecar
+files* stored a STARE index for every pixel of a granule next to the granule,
+together with a cover of the whole granule. *STARE-PODS* went further and
+re-partitioned the observations themselves into shards named after STARE
+cells, so that data from different instruments over the same place ended up
+together. Both work, but the first needs a full-resolution companion file per
+granule and the second needs a rewritten copy of the archive.
+
+This prototype keeps the central idea, a hierarchical cover as the common
+spatial language, and moves it to where virtual stores already operate: one
+small cover per physical chunk, stored next to the byte references. Nothing
+is copied. The price is coarser selection, a whole chunk at a time, and
+latitude and longitude still have to be read to filter pixels (86% of the
+bytes in the example above). A compact per-pixel index is the obvious next
+step.
+
+## 7. Future sketch: Hyrax and DMR++ (not implemented)
 
 This section is a sketch, not a feature. NASA hosts DMR++ sidecars that
 describe byte ranges inside granules; the demo reads these to build its

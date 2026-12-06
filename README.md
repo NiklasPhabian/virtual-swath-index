@@ -12,11 +12,20 @@ carries a sorted set of `[lo, hi]` intervals on a Discrete Global Grid System
 (DGGS) curve, plus observation-time bounds; a region-and-time query intersects
 these and reads only the source chunks that can contain matches.
 
-![Overlapping swath granules remain separate archival files. A virtual collection stores references and chunk covers; a region and time query selects whole chunks before filtering observations.](docs/images/virtual-swath-overview.svg)
+![World map of one day of MODIS-Aqua swath granules. For a small region off California the spatial index keeps 3 of 331 granules and 3 of 1,324 chunks.](docs/images/showcase-selection.png)
 
-*One queryable collection, not a stitched or regridded mosaic. The geography
-and selection are schematic; covers are conservative under the builder's
-documented assumptions.*
+*One day of MODIS-Aqua sea surface temperature: 331 granules, 1,324 chunks,
+6.8 GB. For a region off Santa Barbara, with no time filter, the index keeps
+3 chunks (14.6 MB) using metadata alone. An independent exact-polygon check
+finds no missed observation. Outlines are the real stored covers.*
+
+![Sea surface temperature observations returned for the region from two satellite passes.](docs/images/showcase-result.png)
+
+The idea in four pictures: [the problem](docs/images/showcase-one-day.png),
+[the index](docs/images/showcase-chunk-covers.png),
+[the selection](docs/images/showcase-selection.png) and
+[the result](docs/images/showcase-result.png), plus
+[what is read](docs/images/showcase-payoff.png).
 
 **[View the slides](https://niklasphabian.github.io/virtual-swath-index/slides.html)**
 or open the **[presentation page](https://niklasphabian.github.io/virtual-swath-index/)**.
@@ -29,7 +38,8 @@ Start here:
   measured results, and open integration questions.
 - [Slide deck](https://niklasphabian.github.io/virtual-swath-index/slides.html):
   the same story as browser-ready slides
-  ([downloadable HTML source](docs/virtual-swath-slides.html)).
+  ([HTML source](docs/virtual-swath-slides.html); it loads its figures from
+  `docs/images/`).
 - [MODIS query evidence](docs/modis-query-evidence.md): the recorded real
   query, reproduction commands and limitations.
 - [Chunk-covers notebook](notebooks/chunk-covers.ipynb): runs the real query
@@ -44,11 +54,15 @@ This is research code, not a released or general-purpose package.
   convex hull per chunk), block extents for concatenated granules, a
   multi-granule collection with a versioned index, region-and-time collection
   queries (CLI and Python), and an optional lazy xarray interface.
-- Demonstrated on one product: GHRSST MODIS-Aqua L2P SST. A recorded query over
-  three granules selected 2 of 8 candidate chunks and returned 9,980
-  observations with zero misses against an independent oracle on those three
-  granules (see the evidence record). Whether the approach holds for other
-  products, layouts or at larger scale is unverified.
+- Demonstrated on one product: GHRSST MODIS-Aqua L2P SST. A recorded
+  space-only query over one day (331 granules) selected 3 granules and 3 of
+  1,324 chunks, and returned 176,930 observations. An independent
+  exact-polygon oracle on the three candidate granules found zero misses, and
+  NASA's CMR polygon search names the same three granules (see the evidence
+  record). Whether the approach holds for other products, layouts or at
+  larger scale is unverified.
+- Query regions must be convex rings given counter-clockwise; anything else is
+  refused. Non-convex regions such as coastlines are not supported yet.
 - Current layout: only the MODIS SST collection layout is supported.
 - Not implemented: the S2 backend and automatic indexed selection through
   xarray. In xarray, use `open_collection(...).subset(...)` explicitly;
@@ -82,8 +96,12 @@ covers = ChunkCovers.build(lat, lon, chunk_shape=(203, 271), scheme=stare, level
 covers.write(session.store, "dggs_chunk_covers/g0")
 ```
 
-`build` assumes the geolocation map is locally injective on each chunk (no
-fold-over): for bow-tie products, pass all pixels or pre-split chunks.
+`build` covers each chunk from its boundary pixels, dilated by a margin. That
+is safe when no interior pixel lies further outside the hull of the chunk's
+boundary than the margin. The test suite checks this on a simulated
+MODIS-like whisk-broom swath whose scans overlap at the swath edge (the
+bow-tie), and the recorded MODIS queries found no misses. Geolocation that
+folds more strongly than that is not guaranteed to be covered.
 
 ## Chunk-cover convention
 
@@ -247,7 +265,8 @@ If the build was published but the subsequent query was interrupted, use
 .venv/bin/pip install -e ".[demo,xarray]"
 ```
 
-The example region and interval are the South Atlantic ring and 00:04-00:06
+The region is a convex ring listed counter-clockwise. The example region and
+interval are the South Atlantic ring and 00:04-00:06
 UTC window documented in
 [MODIS query evidence](docs/modis-query-evidence.md) for the fixed
 three-granule collection built above; use a region and time inside your own
@@ -308,6 +327,19 @@ options as the query above, with the same defaults.
   supported (`sea_surface_temperature`, `sst_dtime`, `lat`, `lon`, optional
   `quality_level`); not arbitrary variables or layouts. Empty selections give a
   zero-length dataset.
+
+## Regenerate the figures
+
+```bash
+.venv/bin/pip install -e ".[demo,figures]"
+.venv/bin/python docs/figures/gather.py --repo ./sst-day --cache ./figure-cache        # needs Earthdata Login
+.venv/bin/python docs/figures/make_figures.py --repo ./sst-day --cache ./figure-cache  # local only
+```
+
+`gather.py` runs the full-day query on a one-day collection (built with
+`collection-build ... --limit 331` above), the exact-polygon oracle on the
+candidate granules and the CMR cross-check, and writes a summary.
+`make_figures.py` draws the figures from the stored covers and that summary.
 
 ## Walk through the spatial index
 

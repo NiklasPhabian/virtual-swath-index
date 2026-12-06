@@ -179,3 +179,43 @@ def test_classmethod_delegates(stare):
     a = ChunkCovers.build(lat, lon, CHUNK, scheme=stare, level=LEVEL, dilation_level=DILATION, arrays=("sst",))
     b = build.build(lat, lon, CHUNK, scheme=stare, level=LEVEL, dilation_level=DILATION, arrays=("sst",))
     assert np.array_equal(a.ranges, b.ranges) and a.meta == b.meta
+
+
+def _bow_tie_swath(n_scans=6, n_pixels=240, n_detectors=10, altitude=705.0, radius=6371.0):
+    """Whisk-broom geometry like MODIS: each mirror sweep images `n_detectors` lines whose along-track spread
+    grows towards the swath edge, so consecutive sweeps overlap there and line order reverses (the bow-tie)."""
+    inclination = np.radians(98.2)
+    scan = np.radians(np.linspace(-55.0, 55.0, n_pixels))
+    tilt = (np.arange(n_detectors) - (n_detectors - 1) / 2) / altitude  # 1 km lines at nadir
+    xyz = np.empty((n_scans * n_detectors, n_pixels, 3))
+    for k in range(n_scans):
+        u = np.radians(30.0) + k * 10.0 / radius  # 10 km of ground track per sweep
+        nadir = np.array([np.cos(u), np.sin(u) * np.cos(inclination), np.sin(u) * np.sin(inclination)])
+        along = np.array([-np.sin(u), np.cos(u) * np.cos(inclination), np.cos(u) * np.sin(inclination)])
+        across = np.cross(nadir, along)
+        sat = nadir * (radius + altitude)
+        for d in range(n_detectors):
+            look = (-np.cos(tilt[d]) * np.cos(scan)[:, None] * nadir
+                    + np.cos(tilt[d]) * np.sin(scan)[:, None] * across + np.sin(tilt[d]) * along)
+            b = look @ sat
+            t = -b - np.sqrt(b * b - (sat @ sat - radius * radius))
+            xyz[k * n_detectors + d] = (sat + t[:, None] * look) / radius
+    progress = xyz @ np.array([-np.sin(np.radians(30.0)), np.cos(np.radians(30.0)) * np.cos(inclination),
+                               np.cos(np.radians(30.0)) * np.sin(inclination)])
+    lat, lon = hull.to_latlon(xyz)
+    return lat, lon, progress
+
+
+@pytest.mark.parametrize("chunk", [(60, 240), (25, 120), (7, 80), (13, 240)])
+@pytest.mark.parametrize("level,dilation_level", [(10, 13), (12, 27)])
+def test_every_pixel_of_a_bow_tie_swath_lies_in_its_chunk_cover(stare, chunk, level, dilation_level):
+    lat, lon, progress = _bow_tie_swath()
+    # The geometry must really fold: at the swath edge the first line of a sweep lies behind the last line
+    # of the previous sweep, while at nadir line order is monotone.
+    assert progress[10, 0] < progress[9, 0] and progress[10, -1] < progress[9, -1]
+    assert np.all(np.diff(progress[:, progress.shape[1] // 2]) > 0)
+    cc = build.build(lat, lon, chunk, scheme=stare, level=level, dilation_level=dilation_level, arrays=("a",))
+    for k in range(cc.meta.n_chunks()):
+        sl = cc.meta.chunk_slice(k)
+        cells = stare.spans(stare.cells(lat[sl], lon[sl], 24))
+        assert spans.intersects_each(cc.chunk(k), cells).all(), f"chunk {k} cover misses one of its own pixels"

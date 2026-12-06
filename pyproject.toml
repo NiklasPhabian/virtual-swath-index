@@ -19,6 +19,7 @@ test = ["pytest", "hypothesis>=6"]
 demo = ["earthaccess>=0.19", "virtualizarr>=2", "xarray"]
 xarray = ["xarray", "dask[array]"]
 notebook = ["matplotlib", "jupyter", "nbclient"]
+figures = ["matplotlib", "cartopy", "scipy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
