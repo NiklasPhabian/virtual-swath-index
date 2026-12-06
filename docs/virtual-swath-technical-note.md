@@ -1,0 +1,101 @@
+# Querying virtual satellite swaths by chunk
+
+**A research prototype for finding observations by place and time without
+rewriting the source archive.**
+
+Satellite swaths are commonly stored as separate granules, with latitude,
+longitude and observation time varying across their pixels. A region of
+interest therefore does not generally correspond to a rectangular array
+slice. A reader needs to discover which granules and physical chunks might
+contain observations before fetching and filtering them.
+
+This project adds a spatial and temporal index to an Icechunk-backed virtual
+collection. Virtual references describe **where the source bytes are**;
+companion covers describe **where observations in a chunk may be**. The
+original files remain in place. The result is a way to plan an explicit
+region-and-time query before reading observation chunks, while retaining a
+familiar xarray interface for the selected data.
+
+## Design
+
+The prototype uses [VirtualiZarr](https://virtualizarr.readthedocs.io/en/latest/)
+to build virtual references to the original files and Icechunk to store those
+references alongside the index. Each granule keeps its own arrays and chunk
+grid rather than being forced into a single rectangular data cube. A
+collection index summarizes the granules; chunk covers and observation-time
+bounds provide finer selection.
+
+For the implemented spatial backend, [STARE](https://github.com/SpatioTemporal/STARE)
+divides the sphere into a hierarchy of triangular cells. RustSTARE supplies
+the cell and region operations. A chunk's cover is stored as sorted,
+inclusive intervals in STARE's spatial position space, not as file offsets.
+The [chunk-cover convention](dggs-chunk-cover.md) specifies how covers map
+back to chunks and how readers validate them.
+
+A query proceeds in two stages:
+
+1. Compare the requested time window and region cover with granule and chunk
+   summaries. Reject chunks that cannot intersect.
+2. Read the remaining physical chunks through their virtual references.
+   Filter observations by time, validity and STARE cell overlap with the
+   region, retaining source granule and pixel provenance.
+
+Covers deliberately over-approximate. Selecting a chunk does not mean every
+pixel matches, and a matching STARE cell can extend beyond the exact query
+polygon. Conversely, a missed relevant chunk is a correctness defect.
+Conservativeness depends on the builder's documented assumptions, including
+no geolocation fold-over within a chunk.
+
+The optional xarray interface makes this split visible:
+`open_collection(...).subset(...)` reads index metadata and plans chunks
+eagerly; the returned Dask-backed dataset reads source observations when
+computed. It contains positions from selected chunks and a `matches` mask,
+not just matching observations. Ordinary xarray `.sel()` and `.where()`
+do not use this index. The [README example](../README.md#lazy-xarray-selection-optional)
+shows the complete setup and how to select matches.
+
+## What was measured
+
+For one MODIS-Aqua sea-surface-temperature query, a three-granule collection
+was queried for an ocean region and a two-minute observation-time window.
+The time window excluded one granule; the query selected **2 of 8** candidate
+chunks from the other two. It returned **9,980** observations.
+
+An independent spherical-polygon oracle read the full three-granule data and
+found **9,571** exact-polygon observations, with **zero misses** in this case.
+The other 409 results are extras admitted by the conservative cell
+approximation. A subsequent live xarray query agreed with the eager query; it
+was not a second independent oracle.
+
+In a separate 331-granule collection, the same query selected two granules and
+two of their eight candidate chunks, returning the same 9,980 observations.
+The independent oracle was **not** rerun across all 331 sources. Selected
+stored chunk lengths across SST, time offset, latitude, longitude and quality
+were approximately **10.3 MB**; this is not measured network transfer.
+Timings are individual runs, not a comparative benchmark. See the
+[evidence record](modis-query-evidence.md) for the dataset citation,
+parameters, reproduction commands and full qualifications.
+
+## Connections and next questions
+
+[Icechest](https://github.com/developmentseed/icechest/tree/d8a1d162ca9a2ed489001cf5ebdcd7afce690020)
+explores a related collection problem using Icechunk for arrays and Iceberg
+for tabular metadata, with a snapshot tying the two versions together. This
+prototype instead keeps its present collection index and chunk covers in
+Icechunk companion arrays. The approaches could be complementary, but no
+Icechest integration or performance comparison has been demonstrated.
+
+The current MODIS demo uses DMR++ sidecars to help construct virtual
+references. A possible future direction is to publish version-bound chunk
+covers alongside DMR++ and allow a service such as Hyrax to use them before
+serving data. That would need agreement on chunk identity, geometry,
+versioning and authentication. It is an integration idea, not an implemented
+Hyrax endpoint or a result of the present measurement.
+
+The prototype currently supports the MODIS SST collection layout and the
+STARE backend; an S2 backend and general-purpose xarray indexed selection are
+not implemented. Other products and layouts, larger-scale costs, and
+comparisons between indexing schemes remain open. The
+[walkthrough](virtual-swath-walkthrough.md) and
+[notebook](../notebooks/chunk-covers.ipynb) provide the visual explanation and
+demonstration.

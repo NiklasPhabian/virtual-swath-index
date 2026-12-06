@@ -225,7 +225,7 @@ def test_build_collection_store_preserves_granule_groups_and_ordered_metadata(tm
     )
     assert index.attrs["version"] == "2"
     assert index.attrs["spatial_summary"] == {
-        "scheme": "stare", "position_encoding": "sid_span_v1"
+        "scheme": "stare", "position_encoding": "sid_span_v1", "level": 8, "dilation_level": 11,
     }
     assert index.attrs["time_summary"]["units"] == "nanoseconds since 1970-01-01T00:00:00Z"
     assert index.attrs["time_summary"]["no_observations"] == [
@@ -257,6 +257,229 @@ def test_build_collection_store_preserves_granule_groups_and_ordered_metadata(tm
         np.testing.assert_array_equal(index["granule_spans"][start:stop], covers.extent)
 
 
+def test_collection_build_streams_and_closes_each_dataset(tmp_path, stare, monkeypatch):
+    refs = _collection_refs(("g0", "g1", "g2"))
+    events = []
+    original_write = demo_store.write_virtual
+
+    def open_one(ref):
+        events.append(("open", ref.name))
+        ds = _collection_dataset("2024-06-15T00:00:00", (4, 6))
+        ds.set_close(lambda: events.append(("close", ref.name)))
+        return ds
+
+    def write_one(dataset, session, *, group):
+        events.append(("write", group.split("/")[-1]))
+        return original_write(dataset, session, group=group)
+
+    monkeypatch.setattr(demo_store, "write_virtual", write_one)
+    with pytest.warns(UserWarning, match="entirely non-virtual"):
+        demo_store.build_collection_store(tmp_path / "streamed", refs, open_fn=open_one, scheme=stare)
+    assert events == [(action, name) for name in ("g0", "g1", "g2")
+                      for action in ("open", "write", "close")]
+
+
+def test_collection_build_removes_unpublished_store_after_mid_build_failure(tmp_path, stare, monkeypatch):
+    refs = _collection_refs(("g0", "g1"))
+    original = demo_store.add_covers
+    calls = 0
+
+    def fail_second(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("deliberate mid-build failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(demo_store, "add_covers", fail_second)
+    path = tmp_path / "unpublished"
+    with pytest.warns(UserWarning, match="entirely non-virtual"), pytest.raises(RuntimeError, match="mid-build"):
+        demo_store.build_collection_store(
+            path, refs, open_fn=lambda _: _collection_dataset("2024-06-15T00:00:00", (4, 6)),
+            scheme=stare,
+        )
+    assert calls == 2
+    assert not path.exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_collection_checkpoint_resumes_after_partial_granule_failure(tmp_path, stare, monkeypatch):
+    refs = _collection_refs(("g0", "g1", "g2"))
+    path, checkpoint = tmp_path / "collection", tmp_path / "checkpoint"
+    opened, progress = [], []
+    original = demo_store.add_covers
+
+    def open_one(ref):
+        opened.append(ref.name)
+        return _collection_dataset("2024-06-15T00:00:00", (4, 6))
+
+    def fail_second(group, **kwargs):
+        if group.path == "granules/g1":
+            raise RuntimeError("interrupted inside second granule")
+        return original(group, **kwargs)
+
+    monkeypatch.setattr(demo_store, "add_covers", fail_second)
+    with pytest.warns(UserWarning, match="entirely non-virtual"), pytest.raises(RuntimeError, match="interrupted"):
+        demo_store.build_collection_store(
+            path, refs, open_fn=open_one, scheme=stare, level=8, dilation_level=11,
+            checkpoint_path=checkpoint, checkpoint_every=1, progress=lambda *args: progress.append(args),
+        )
+    assert not path.exists()
+    assert checkpoint.is_dir()
+    assert opened == ["g0", "g1"]
+    assert (1, 3, 1, "g0") in progress
+
+    monkeypatch.setattr(demo_store, "add_covers", original)
+    opened.clear()
+    with pytest.warns(UserWarning, match="entirely non-virtual"):
+        demo_store.build_collection_store(
+            path, refs, open_fn=open_one, scheme=stare, level=8, dilation_level=11,
+            checkpoint_path=checkpoint, checkpoint_every=1, progress=lambda *args: progress.append(args),
+        )
+    assert opened == ["g1", "g2"]
+    assert (1, 3, 1, None) in progress
+    assert (3, 3, 3, "g2") in progress
+    root = zarr.open_group(demo_store.open_repo(path).readonly_session("main").store, mode="r")
+    assert list(root["collection/index/granule_id"][:]) == ["g0", "g1", "g2"]
+    for name in ("g0", "g1", "g2"):
+        assert root[f"granules/{name}"][ARR].shape == (1, 4, 6)
+        assert ChunkCovers.open(root[f"granules/{name}"], ARR).meta.scheme == "stare"
+
+
+@pytest.mark.parametrize("change", ["order", "source", "level"])
+def test_collection_checkpoint_refuses_changed_build_inputs(tmp_path, stare, change):
+    refs = _collection_refs(("g0", "g1"))
+    path, checkpoint = tmp_path / "collection", tmp_path / "checkpoint"
+
+    def interrupted(ref):
+        if ref.name == "g1":
+            raise RuntimeError("network interrupted")
+        return _collection_dataset("2024-06-15T00:00:00", (4, 6))
+
+    with pytest.warns(UserWarning, match="entirely non-virtual"), pytest.raises(RuntimeError, match="interrupted"):
+        demo_store.build_collection_store(
+            path, refs, open_fn=interrupted, scheme=stare, level=8, dilation_level=11,
+            checkpoint_path=checkpoint, checkpoint_every=1,
+        )
+    if change == "order":
+        refs.reverse()
+    if change == "source":
+        from dataclasses import replace
+        refs[1] = replace(refs[1], https_url="https://example.test/changed.nc")
+    opened = []
+    with pytest.raises(ConventionError, match="checkpoint"):
+        demo_store.build_collection_store(
+            path, refs, open_fn=lambda ref: opened.append(ref.name), scheme=stare,
+            level=9 if change == "level" else 8, dilation_level=11,
+            checkpoint_path=checkpoint, checkpoint_every=1,
+        )
+    assert opened == []
+    assert not path.exists()
+    assert checkpoint.exists()
+
+
+def test_collection_checkpoint_reports_unsaved_work_and_rebuilds_it(tmp_path, stare):
+    refs = _collection_refs(("g0", "g1", "g2"))
+    path, checkpoint = tmp_path / "collection", tmp_path / "checkpoint"
+    events, opened = [], []
+
+    def interrupt(ref):
+        if ref.name == "g1":
+            raise RuntimeError("interrupted")
+        return _collection_dataset("2024-06-15T00:00:00", (4, 6))
+
+    with pytest.warns(UserWarning, match="entirely non-virtual"), pytest.raises(RuntimeError, match="interrupted"):
+        demo_store.build_collection_store(
+            path, refs, open_fn=interrupt, scheme=stare, checkpoint_path=checkpoint,
+            checkpoint_every=2, progress=lambda *args: events.append(args),
+        )
+    assert (1, 3, 0, "g0") in events
+
+    def open_one(ref):
+        opened.append(ref.name)
+        return _collection_dataset("2024-06-15T00:00:00", (4, 6))
+
+    with pytest.warns(UserWarning, match="entirely non-virtual"):
+        demo_store.build_collection_store(
+            path, refs, open_fn=open_one, scheme=stare, checkpoint_path=checkpoint,
+            checkpoint_every=2, progress=lambda *args: events.append(args),
+        )
+    assert opened == ["g0", "g1", "g2"]
+    assert (2, 3, 2, "g1") in events
+    assert (3, 3, 3, "g2") in events
+
+
+def test_collection_checkpoint_resumes_after_final_commit_before_publish(tmp_path, stare, monkeypatch):
+    refs = _collection_refs(("g0",))
+    path, checkpoint = tmp_path / "collection", tmp_path / "checkpoint"
+    publish = demo_store._publish_checkpoint
+
+    def interrupt(source, destination):
+        if source == checkpoint:
+            assert not path.exists(), "publication must not expose a placeholder destination"
+            raise OSError("publication interrupted")
+        return publish(source, destination)
+
+    monkeypatch.setattr(demo_store, "_publish_checkpoint", interrupt)
+    with pytest.warns(UserWarning, match="entirely non-virtual"), pytest.raises(OSError, match="publication"):
+        demo_store.build_collection_store(
+            path, refs, open_fn=lambda _: _collection_dataset("2024-06-15T00:00:00", (4, 6)),
+            scheme=stare, checkpoint_path=checkpoint,
+        )
+    assert not path.exists()
+    monkeypatch.setattr(demo_store, "_publish_checkpoint", publish)
+    demo_store.build_collection_store(
+        path, refs, open_fn=lambda _: pytest.fail("committed granule must not be reopened"),
+        scheme=stare, checkpoint_path=checkpoint,
+    )
+    root = zarr.open_group(demo_store.open_repo(path).readonly_session("main").store, mode="r")
+    assert list(root["collection/index/granule_id"][:]) == ["g0"]
+
+
+def test_collection_checkpoint_refuses_concurrent_writer(tmp_path, stare):
+    import fcntl
+    checkpoint = tmp_path / "checkpoint"
+    with (tmp_path / "checkpoint.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeError, match="already in use"):
+            demo_store.build_collection_store(
+                tmp_path / "collection", _collection_refs(("g0",)),
+                open_fn=lambda _: pytest.fail("must not open source"),
+                scheme=stare, checkpoint_path=checkpoint,
+            )
+
+
+def test_collection_checkpoint_does_not_replace_destination_created_during_build(tmp_path, stare):
+    path, checkpoint = tmp_path / "collection", tmp_path / "checkpoint"
+
+    def create_destination(done, total, saved, name):
+        if done == total:
+            path.mkdir()
+
+    with pytest.warns(UserWarning, match="entirely non-virtual"), pytest.raises(FileExistsError):
+        demo_store.build_collection_store(
+            path, _collection_refs(("g0",)),
+            open_fn=lambda _: _collection_dataset("2024-06-15T00:00:00", (4, 6)),
+            scheme=stare, checkpoint_path=checkpoint, progress=create_destination,
+        )
+    assert path.is_dir()
+    assert list(path.iterdir()) == []
+    assert checkpoint.is_dir()
+
+
+def test_collection_build_refuses_existing_destination_without_opening_sources(tmp_path, stare):
+    path = tmp_path / "existing"
+    path.mkdir()
+    sentinel = path / "keep"
+    sentinel.write_text("unchanged")
+    opened = []
+    with pytest.raises(FileExistsError):
+        demo_store.build_collection_store(path, _collection_refs(("g0",)),
+                                          open_fn=lambda ref: opened.append(ref.name), scheme=stare)
+    assert sentinel.read_text() == "unchanged"
+    assert opened == []
+
+
 def test_build_collection_store_rejects_non_seconds_observation_offsets_before_repo_creation(tmp_path):
     dataset = _collection_dataset("2024-06-15T00:00:00", (4, 6))
     dataset["sst_dtime"].attrs["units"] = "milliseconds"
@@ -265,6 +488,23 @@ def test_build_collection_store_rejects_non_seconds_observation_offsets_before_r
     with pytest.raises(ConventionError, match="seconds"):
         demo_store.build_collection_store(path, _collection_refs(("g0",)), open_fn=lambda _: dataset)
 
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(("metadata", "key", "value"), [
+    ("attrs", "scale_factor", 60),
+    ("attrs", "add_offset", 5),
+    ("encoding", "scale_factor", 60.0),
+])
+@pytest.mark.filterwarnings("ignore:Attempting to write an entirely non-virtual Dataset:UserWarning")
+def test_build_collection_rejects_packed_time_offsets_before_repo_creation(tmp_path, metadata, key, value):
+    dataset = _collection_dataset("2024-06-15T00:00:00", (4, 6))
+    if metadata == "encoding":
+        dataset["sst_dtime"] = dataset["sst_dtime"].astype(np.float64)
+    getattr(dataset["sst_dtime"], metadata)[key] = value
+    path = tmp_path / "packed"
+    with pytest.raises(ConventionError, match="sst_dtime.*" + key):
+        demo_store.build_collection_store(path, _collection_refs(("g0",)), open_fn=lambda _: dataset)
     assert not path.exists()
 
 

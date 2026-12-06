@@ -1,3 +1,7 @@
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
 import icechunk
 import numpy as np
 import pytest
@@ -6,6 +10,8 @@ import zarr
 from virtualizarr_dggs import spans
 from virtualizarr_dggs.convention import ChunkCoverMeta, ConventionError
 from virtualizarr_dggs.covers import ChunkCovers
+
+_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _meta():
@@ -73,6 +79,42 @@ def test_write_then_open_round_trips_through_icechunk(tmp_path):
     assert np.array_equal(got.offsets, cc.offsets)
     assert np.array_equal(got.ranges, cc.ranges)
     assert np.array_equal(got.extent, cc.extent)
+
+
+def test_registered_convention_url_names_the_public_readme_section_and_document(tmp_path):
+    repo = _repo(tmp_path)
+    session = repo.writable_session("main")
+    root = _root_with_array(session)
+    ChunkCovers.from_chunk_spans(_meta(), _per_chunk()).write(root, "dggs_chunk_covers/g0")
+    session.commit("covers")
+
+    ro = zarr.open_group(repo.readonly_session("main").store, mode="r")
+    (entry,) = [c for c in ro.attrs["zarr_conventions"] if c["name"] == "dggs_chunk_cover"]
+    parsed = urlsplit(entry["spec_url"])
+    assert (parsed.scheme, parsed.netloc, parsed.path) == ("https", "github.com", "/NiklasPhabian/virtual-swath-index")
+    assert parsed.fragment == "chunk-cover-convention"
+
+    readme = (_ROOT / "README.md").read_text()
+    section = re.search(r"^## Chunk-cover convention\n(.*?)(?=^## |\Z)", readme, re.M | re.S)
+    assert section is not None
+    link = re.search(r"\]\((docs/dggs-chunk-cover\.md)\)", section.group(1))
+    assert link is not None
+    assert (_ROOT / link.group(1)).is_file()
+
+
+@pytest.mark.parametrize("data", [
+    np.zeros((3, 2), dtype=np.int64),
+    np.zeros((4, 2), dtype=np.float64),
+    np.array([[2, 1], [0, 0], [0, 0], [0, 0]], dtype=np.int64),
+])
+def test_open_rejects_invalid_optional_chunk_time_bounds(tmp_path, data):
+    repo = _repo(tmp_path)
+    session = repo.writable_session("main")
+    root = _root_with_array(session)
+    ChunkCovers.from_chunk_spans(_meta(), _per_chunk()).write(root, "dggs_chunk_covers/g0")
+    root["dggs_chunk_covers/g0"].create_array("time_bounds_ns", data=data, chunks=data.shape)
+    with pytest.raises(ConventionError, match="time_bounds_ns"):
+        ChunkCovers.open(root, "x")
 
 
 def test_open_refuses_chunk_grid_mismatch(tmp_path):

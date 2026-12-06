@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620" role="img" aria-labelledby="t d" font-family="DejaVu Sans, Verdana, Arial, sans-serif">
+<title id="t">From source swath granules to filtered observations</title>
+<desc id="d">Five-stage flow. 1: three unchanged archival granule files, each with four physical chunks. 2: an Icechunk store holding virtual references that point to byte ranges in those files, plus separate companion spatial covers and time bounds for each chunk. 3: a region and UTC time window are compared against the index. 4: pruning keeps 2 of 8 candidate chunks in the two granules that overlap the time window and drops the third granule. 5: the kept chunks are read whole and filtered per observation using STARE cells and observation times, leaving the matching observations. The spatial filter approximates the region and may include points outside it. The diagram is schematic, not to scale; selected items use a solid thick outline and a check mark, pruned items a dashed outline and a cross.</desc>
+<defs><marker id="ar" markerWidth="6" markerHeight="6" refX="5" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#222"/></marker></defs>
+<rect width="1200" height="620" fill="#ffffff"/>
+<text x="600" y="34" text-anchor="middle" font-size="22" font-weight="700" fill="#111">Virtual swath query: read only the source chunks that can matter</text>
+
+<rect x="15" y="56" width="210" height="470" rx="10" fill="#fafafa" stroke="#222" stroke-width="2"/>
+<text x="120.0" y="84" text-anchor="middle" font-size="17" font-weight="700" fill="#111">1 Source granules</text>
+<text x="120.0" y="104" text-anchor="middle" font-size="13" fill="#333">archival files, unchanged</text>
+<rect x="255" y="56" width="210" height="470" rx="10" fill="#fafafa" stroke="#222" stroke-width="2"/>
+<text x="360.0" y="84" text-anchor="middle" font-size="17" font-weight="700" fill="#111">2 Store</text>
+<text x="360.0" y="104" text-anchor="middle" font-size="13" fill="#333">virtual, no data copied</text>
+<rect x="495" y="56" width="210" height="470" rx="10" fill="#fafafa" stroke="#222" stroke-width="2"/>
+<text x="600.0" y="84" text-anchor="middle" font-size="17" font-weight="700" fill="#111">3 Region + time</text>
+<text x="600.0" y="104" text-anchor="middle" font-size="13" fill="#333">compare with covers</text>
+<rect x="735" y="56" width="210" height="470" rx="10" fill="#fafafa" stroke="#222" stroke-width="2"/>
+<text x="840.0" y="84" text-anchor="middle" font-size="17" font-weight="700" fill="#111">4 Chosen chunks</text>
+<text x="840.0" y="104" text-anchor="middle" font-size="13" fill="#333">2 of 8 candidates kept</text>
+<rect x="975" y="56" width="210" height="470" rx="10" fill="#fafafa" stroke="#222" stroke-width="2"/>
+<text x="1080.0" y="84" text-anchor="middle" font-size="17" font-weight="700" fill="#111">5 Observations</text>
+<text x="1080.0" y="104" text-anchor="middle" font-size="13" fill="#333">cell-based spatial filter</text>
+<line x1="227" y1="290" x2="252" y2="290" stroke="#222" stroke-width="2" marker-end="url(#ar)"/>
+<line x1="467" y1="290" x2="492" y2="290" stroke="#222" stroke-width="2" marker-end="url(#ar)"/>
+<line x1="707" y1="290" x2="732" y2="290" stroke="#222" stroke-width="2" marker-end="url(#ar)"/>
+<line x1="947" y1="290" x2="972" y2="290" stroke="#222" stroke-width="2" marker-end="url(#ar)"/>
+<text x="29" y="130" font-size="14" font-weight="700" fill="#111">Granule A · 00:00 UTC</text>
+<rect x="29" y="138" width="182" height="84" rx="4" fill="#fff" stroke="#222" stroke-width="2"/>
+<text x="37" y="156" font-size="12" fill="#333">.nc file, 4 physical chunks</text>
+<rect x="67" y="162" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<rect x="109" y="162" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<rect x="67" y="188" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<rect x="109" y="188" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<text x="29" y="260" font-size="14" font-weight="700" fill="#111">Granule B · 00:05 UTC</text>
+<rect x="29" y="268" width="182" height="84" rx="4" fill="#fff" stroke="#222" stroke-width="2"/>
+<text x="37" y="286" font-size="12" fill="#333">.nc file, 4 physical chunks</text>
+<rect x="67" y="292" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<rect x="109" y="292" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<rect x="67" y="318" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<rect x="109" y="318" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<text x="29" y="390" font-size="14" font-weight="700" fill="#111">Granule C · 00:10 UTC</text>
+<rect x="29" y="398" width="182" height="84" rx="4" fill="#fff" stroke="#222" stroke-width="2"/>
+<text x="37" y="416" font-size="12" fill="#333">.nc file, 4 physical chunks</text>
+<rect x="67" y="422" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<rect x="109" y="422" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<rect x="67" y="448" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<rect x="109" y="448" width="38" height="22" fill="#fff" stroke="#222" stroke-width="1.5"/>
+<text x="120.0" y="510" text-anchor="middle" font-size="12" fill="#333">files stay where they are</text>
+<text x="269" y="132" font-size="14" font-weight="700" fill="#111">Virtual references</text>
+<rect x="269" y="140" width="182" height="120" rx="4" fill="#fff" stroke="#222" stroke-width="2"/>
+<text x="277" y="162" font-size="12" fill="#222">chunk (0,0) → file A</text>
+<text x="277" y="182" font-size="12" fill="#222">  bytes 1,204–98,310</text>
+<text x="277" y="202" font-size="12" fill="#222">chunk (0,1) → file A</text>
+<text x="277" y="222" font-size="12" fill="#222">  bytes 98,311–…</text>
+<text x="277" y="242" font-size="12" fill="#222">points at source; no data</text>
+<text x="269" y="290" font-size="14" font-weight="700" fill="#111">Companion covers</text>
+<rect x="269" y="298" width="182" height="150" rx="4" fill="#fff" stroke="#0b3d91" stroke-width="3" stroke-dasharray="10 4"/>
+<text x="277" y="320" font-size="12" fill="#222">per chunk: sorted spans</text>
+<text x="277" y="340" font-size="12" fill="#222">of spatial cells (STARE)</text>
+<text x="277" y="360" font-size="12" fill="#222">+ observation-time bounds</text>
+<text x="277" y="380" font-size="12" fill="#222"></text>
+<text x="277" y="400" font-size="12" fill="#222">conservative superset:</text>
+<text x="277" y="420" font-size="12" fill="#222">may over-fetch, must not</text>
+<text x="277" y="440" font-size="12" fill="#222">miss a chunk with data</text>
+<text x="360.0" y="480" text-anchor="middle" font-size="12" fill="#333">references = where bytes are</text>
+<text x="360.0" y="498" text-anchor="middle" font-size="12" fill="#333">covers = where data may be</text>
+<rect x="515" y="130" width="170" height="100" rx="4" fill="#fff" stroke="#222" stroke-width="2"/>
+<text x="525" y="152" font-size="13" fill="#111">Query region</text>
+<text x="525" y="169" font-size="13" fill="#111">(polygon, lat/lon)</text>
+<text x="525" y="186" font-size="13" fill="#111"></text>
+<text x="525" y="203" font-size="13" fill="#111">UTC window</text>
+<text x="525" y="220" font-size="13" fill="#111">00:04–00:06</text>
+<text x="600.0" y="262" text-anchor="middle" font-size="13" font-weight="700" fill="#111">Compare with covers</text>
+<text x="519" y="286" font-size="13" fill="#222">1. time bounds reject</text>
+<text x="519" y="306" font-size="13" fill="#222">    whole granules</text>
+<text x="519" y="326" font-size="13" fill="#222">2. span intersection</text>
+<text x="519" y="346" font-size="13" fill="#222">    rejects chunks</text>
+<text x="519" y="366" font-size="13" fill="#222"></text>
+<text x="519" y="386" font-size="13" fill="#222">Granule C: time ✗</text>
+<text x="519" y="406" font-size="13" fill="#222">Granules A, B: continue</text>
+<text x="600.0" y="500" text-anchor="middle" font-size="12" fill="#333">pruning uses metadata</text>
+<text x="749" y="130" font-size="14" font-weight="700" fill="#111">Granule A </text>
+<rect x="787" y="140" width="50" height="30" fill="#cfe8ff" stroke="#0b3d91" stroke-width="3"/><text x="812.0" y="162.0" text-anchor="middle" font-size="20" font-weight="700" fill="#0b3d91">✓</text>
+<rect x="841" y="140" width="50" height="30" fill="#f2f2f2" stroke="#666" stroke-width="1.5" stroke-dasharray="5 4"/><text x="866.0" y="162.0" text-anchor="middle" font-size="18" fill="#555">✗</text>
+<rect x="787" y="174" width="50" height="30" fill="#f2f2f2" stroke="#666" stroke-width="1.5" stroke-dasharray="5 4"/><text x="812.0" y="196.0" text-anchor="middle" font-size="18" fill="#555">✗</text>
+<rect x="841" y="174" width="50" height="30" fill="#f2f2f2" stroke="#666" stroke-width="1.5" stroke-dasharray="5 4"/><text x="866.0" y="196.0" text-anchor="middle" font-size="18" fill="#555">✗</text>
+<text x="749" y="240" font-size="14" font-weight="700" fill="#111">Granule B </text>
+<rect x="787" y="250" width="50" height="30" fill="#f2f2f2" stroke="#666" stroke-width="1.5" stroke-dasharray="5 4"/><text x="812.0" y="272.0" text-anchor="middle" font-size="18" fill="#555">✗</text>
+<rect x="841" y="250" width="50" height="30" fill="#cfe8ff" stroke="#0b3d91" stroke-width="3"/><text x="866.0" y="272.0" text-anchor="middle" font-size="20" font-weight="700" fill="#0b3d91">✓</text>
+<rect x="787" y="284" width="50" height="30" fill="#f2f2f2" stroke="#666" stroke-width="1.5" stroke-dasharray="5 4"/><text x="812.0" y="306.0" text-anchor="middle" font-size="18" fill="#555">✗</text>
+<rect x="841" y="284" width="50" height="30" fill="#f2f2f2" stroke="#666" stroke-width="1.5" stroke-dasharray="5 4"/><text x="866.0" y="306.0" text-anchor="middle" font-size="18" fill="#555">✗</text>
+<text x="749" y="350" font-size="14" font-weight="700" fill="#111">Granule C ✗ (time)</text>
+<rect x="787" y="360" width="50" height="30" fill="#f2f2f2" stroke="#666" stroke-width="1.5" stroke-dasharray="5 4"/><text x="812.0" y="382.0" text-anchor="middle" font-size="18" fill="#555">✗</text>
+<rect x="841" y="360" width="50" height="30" fill="#f2f2f2" stroke="#666" stroke-width="1.5" stroke-dasharray="5 4"/><text x="866.0" y="382.0" text-anchor="middle" font-size="18" fill="#555">✗</text>
+<rect x="787" y="394" width="50" height="30" fill="#f2f2f2" stroke="#666" stroke-width="1.5" stroke-dasharray="5 4"/><text x="812.0" y="416.0" text-anchor="middle" font-size="18" fill="#555">✗</text>
+<rect x="841" y="394" width="50" height="30" fill="#f2f2f2" stroke="#666" stroke-width="1.5" stroke-dasharray="5 4"/><text x="866.0" y="416.0" text-anchor="middle" font-size="18" fill="#555">✗</text>
+<text x="749" y="470" font-size="12" fill="#111">✓ solid thick = read whole</text>
+<text x="749" y="490" font-size="12" fill="#111">✗ dashed = never fetched</text>
+<text x="749" y="510" font-size="12" fill="#111">2 of 8 chunks fetched</text>
+<rect x="995" y="130" width="170" height="80" rx="4" fill="#cfe8ff" stroke="#0b3d91" stroke-width="3"/>
+<text x="1005" y="160" font-size="13" fill="#111">Decoded chunk pixels</text>
+<text x="1005" y="180" font-size="13" fill="#111">(still has extras)</text>
+<text x="1080.0" y="236" text-anchor="middle" font-size="22" fill="#222">↓</text>
+<text x="1080.0" y="262" text-anchor="middle" font-size="13" font-weight="700" fill="#111">Local filter</text>
+<text x="1005" y="284" font-size="13" fill="#222">• drop fills</text>
+<text x="1005" y="302" font-size="13" fill="#222">• STARE cells overlap</text>
+<text x="1005" y="320" font-size="13" fill="#222">• time in window</text>
+<text x="1080.0" y="354" text-anchor="middle" font-size="22" fill="#222">↓</text>
+<rect x="995" y="370" width="170" height="90" rx="4" fill="#fff" stroke="#0b3d91" stroke-width="4"/>
+<text x="1005" y="394" font-size="13" font-weight="700" fill="#111">Matching</text>
+<text x="1005" y="412" font-size="13" font-weight="700" fill="#111">observations</text>
+<text x="1005" y="430" font-size="13" font-weight="400" fill="#111">table: lat, lon, time,</text>
+<text x="1005" y="448" font-size="13" font-weight="400" fill="#111">SST, source index</text>
+<text x="1080.0" y="500" text-anchor="middle" font-size="12" fill="#333">source file untouched</text>
+<rect x="15" y="545" width="1170" height="58" rx="8" fill="#fff" stroke="#999"/>
+<rect x="30" y="555" width="30" height="22" fill="#cfe8ff" stroke="#0b3d91" stroke-width="3"/><text x="70" y="571" font-size="13" fill="#111">selected / kept (solid, thick, ✓)</text>
+<rect x="320" y="555" width="30" height="22" fill="#f2f2f2" stroke="#666" stroke-width="1.5" stroke-dasharray="5 4"/><text x="360" y="571" font-size="13" fill="#111">pruned / not fetched (dashed, ✗)</text>
+<rect x="640" y="555" width="30" height="22" fill="#fff" stroke="#0b3d91" stroke-width="3" stroke-dasharray="10 4"/><text x="680" y="571" font-size="13" fill="#111">spatial/time cover (long dashes)</text>
+<text x="30" y="598" font-size="12" fill="#333">Schematic, not to scale. Chunk counts mirror the recorded MODIS example; byte ranges are illustrative.</text>
+</svg>

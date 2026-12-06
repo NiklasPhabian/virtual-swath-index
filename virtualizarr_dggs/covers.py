@@ -9,7 +9,9 @@ import numpy as np
 import zarr
 
 from . import schemes, spans
-from .convention import CONVENTION_NAME, ZARR_CONVENTIONS_ENTRY, ChunkCoverMeta, ConventionError
+from .convention import (
+    CONVENTION_NAME, ZARR_CONVENTIONS_ENTRY, ChunkCoverMeta, ConventionError, validate_chunk_time_bounds,
+)
 
 
 def _group(root: object, mode: str) -> zarr.Group:
@@ -228,6 +230,9 @@ class ChunkCovers:
         block_offsets = _read(g, path, "block_offsets", np.int64, 1)
         block_extent_offsets = _read(g, path, "block_extent_offsets", np.int64, 1)
         block_extents = _read(g, path, "block_extents", np.uint64, 2)
+        if "time_bounds_ns" in g:
+            time_bounds = _read(g, path, "time_bounds_ns", np.int64, 2)
+            validate_chunk_time_bounds(time_bounds, meta.n_chunks())
         return cls(meta, offsets, ranges, extent, block_offsets, block_extent_offsets, block_extents)
 
 

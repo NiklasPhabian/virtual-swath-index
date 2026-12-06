@@ -71,6 +71,51 @@ def test_read_geolocation_rejects_invalid_fill_metadata(native_store, fill):
         query.read_geolocation(root["lat"])
 
 
+def test_read_geolocation_masks_missing_values_as_well_as_fill(native_store):
+    repo, _ = native_store
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    lat = root["lat"]
+    lat.attrs["_FillValue"] = -999.0
+    lat.attrs["missing_value"] = [-777.0, -888.0]
+    lat[0, :3] = [-999.0, -777.0, -888.0]
+    values = query.read_geolocation(lat)
+    assert np.isnan(values[0, :3]).all()
+    assert np.isfinite(values[0, 3])
+
+
+@pytest.mark.parametrize(("reference", "offsets", "expected"), [
+    (np.iinfo(np.int64).max - 1, [0, 1], [np.iinfo(np.int64).max - 1, np.iinfo(np.int64).max]),
+    (np.iinfo(np.int64).min + 1, [0, -1], [np.iinfo(np.int64).min + 1, np.iinfo(np.int64).min]),
+])
+def test_observation_time_addition_preserves_int64_boundaries(reference, offsets, expected):
+    from virtualizarr_dggs.collection import _observation_times_ns
+    result = _observation_times_ns(int(reference), np.asarray(offsets, dtype=np.int64))
+    np.testing.assert_array_equal(result, np.asarray(expected, dtype=np.int64))
+
+
+@pytest.mark.parametrize(("reference", "offset"), [
+    (np.iinfo(np.int64).max, 1),
+    (np.iinfo(np.int64).min, -1),
+])
+def test_observation_time_addition_rejects_int64_overflow(reference, offset):
+    from virtualizarr_dggs.collection import _observation_times_ns
+    with pytest.raises(ConventionError, match="nanosecond range"):
+        _observation_times_ns(int(reference), np.asarray([offset], dtype=np.int64))
+
+
+def test_observation_offset_rejects_float_rounded_past_int64_max():
+    from virtualizarr_dggs.collection import _offsets_to_ns
+    with pytest.raises(ConventionError, match="nanosecond range"):
+        _offsets_to_ns(np.asarray([2**63 / 1_000_000_000], dtype=np.float64))
+
+
+def test_observation_offset_rejects_float_multiplication_overflow():
+    from virtualizarr_dggs.collection import _offsets_to_ns
+    with pytest.raises(ConventionError, match="nanosecond"):
+        _offsets_to_ns(np.asarray([1e308], dtype=np.float64))
+
+
 def _loop_oracle(stare, lat, lon, region, level):
     out = np.zeros(lat.shape, dtype=bool)
     for idx in np.ndindex(lat.shape):

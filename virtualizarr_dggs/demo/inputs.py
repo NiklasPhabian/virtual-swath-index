@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 import warnings
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -36,13 +36,14 @@ class GranuleRef:
     https_url: str
     s3_url: str | None
     size: int | None
+    cmr_record: Mapping | None = field(default=None, repr=False, compare=False)
 
     @property
     def dmrpp_url(self) -> str:
         return self.https_url + ".dmrpp"
 
     @classmethod
-    def from_umm(cls, record: Mapping) -> GranuleRef:
+    def from_umm(cls, record: Mapping, *, cmr_record: Mapping | None = None) -> GranuleRef:
         name = record["GranuleUR"]
         https_url = s3_url = None
         for r in record.get("RelatedUrls", []):
@@ -63,6 +64,7 @@ class GranuleRef:
             https_url=https_url,
             s3_url=s3_url,
             size=size,
+            cmr_record=cmr_record,
         )
 
 
@@ -78,7 +80,7 @@ def find_granules(
         {"short_name": short_name, "temporal": ",".join(temporal), "page_size": limit}
     )
     page = fetch_json(f"{CMR_GRANULES}?{query}")
-    return [GranuleRef.from_umm(item["umm"]) for item in page.get("items", [])]
+    return [GranuleRef.from_umm(item["umm"], cmr_record=item) for item in page.get("items", [])]
 
 
 class _KeepHeadRedirect(urllib.request.HTTPRedirectHandler):
@@ -171,11 +173,17 @@ def open_virtual(ref: GranuleRef) -> xr.Dataset:
             "Earthdata Login failed. Provide credentials in ~/.netrc "
             f"(machine {EDL_HOST}) or EARTHDATA_USERNAME/EARTHDATA_PASSWORD."
         )
-    granules = earthaccess.search_data(short_name=ref.short_name, granule_name=ref.name)
+    if ref.cmr_record is None:
+        granules = earthaccess.search_data(short_name=ref.short_name, granule_name=ref.name)
+    else:
+        granules = [earthaccess.DataGranule(dict(ref.cmr_record))]
     if not granules:
         raise LookupError(f"CMR returned no granule named {ref.name} in {ref.short_name}")
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
+        warnings.filterwarnings(
+            "ignore", message=r"Importing ObjectStoreRegistry from VirtualiZarr is deprecated\.",
+            category=DeprecationWarning,
+        )
         warnings.simplefilter("error", UserWarning)
         return earthaccess.virtualize(
             granules, access="indirect", parser="DMRPPParser", parallel=False

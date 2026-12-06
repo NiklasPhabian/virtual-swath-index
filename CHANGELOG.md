@@ -5,6 +5,164 @@ tests missed them.
 
 ## Unreleased
 
+### Showcase
+
+#### Fixed
+- The slide deck did not distinguish explicit indexed `subset` from ordinary
+  xarray selection or explain its `matches` mask. A review against the
+  technical note found the omission; existing interface tests exercise
+  behavior but do not check presentation wording. The deck now states both
+  distinctions and describes pruning as using index metadata.
+
+### Public convention reference
+
+#### Fixed
+- The `spec_url` written to every store's root `zarr_conventions` pointed at
+  an unavailable design document. The
+  release review found it; existing tests read the root entry and checked its
+  name but never validated `spec_url`, so the link was never checked. The URL now targets
+  the README's `Chunk-cover convention` section, which links the new
+  `docs/dggs-chunk-cover.md`, and a test checks both locally.
+
+### Restartable scale measurement
+
+#### Fixed
+- A network interruption during the 1,331-granule build discarded hours of
+  unpublished work, and the measurement command gave no granule-level
+  progress. The failed real run exposed this operational gap; earlier
+  failure tests checked cleanup but did not require a restart. Optional
+  batched checkpoints now preserve committed progress, reject incompatible
+  resumes and concurrent writers, and report processed and saved counts.
+  Complete collections are still published atomically.
+
+### Lazy xarray collection interface
+
+#### Fixed
+- Eager collection queries joined per-granule quality arrays with
+  `np.concatenate`, promoting mixed int64 and float32 granules to float64 and
+  rounding integers above 2**53, while the lazy xarray view kept source
+  values. Final review of the lazy interface found the divergence; earlier
+  tests compared only same-dtype or small-integer quality. Eager results now
+  keep the dtype when promotion is exact and otherwise use object-backed
+  native scalars.
+
+### Scaling measurement
+
+#### Fixed
+- The initial measurement cache inherited a Zarr size check that read the
+  whole source chunk, causing extra fetches while counting bytes. A real
+  timing comparison exposed the discrepancy; the first cache test checked
+  replay but not size accounting. Size checks now delegate to Icechunk's
+  metadata-based implementation.
+
+#### Measured
+- A 331-granule real collection built and reopened with all 331 groups;
+  build time was 8,852.29 monotonic seconds and whole-process wall elapsed
+  was 7h 22m 58s. The corrected query selected 2 granules and 2 of their 8
+  chunks, returning 9,980 observations. Reproduction, per-array bytes,
+  layout counts and timing caveats are in `docs/modis-query-evidence.md`. A
+  1,331-granule attempt failed after a network interruption; staging was
+  cleaned, so that measurement remains outstanding.
+
+### Collection notebook
+
+#### Fixed
+- The notebook repeated chunk-pruning logic and showed the superseded planar
+  oracle result. Project review found the stale evidence and duplicated
+  selection; earlier notebook checks only executed the offline illustration.
+  Query results now expose the masks actually used, and the notebook presents
+  the corrected spherical-oracle and source-byte measurements.
+- Duplicate granule IDs in a malformed index could overwrite returned
+  per-granule masks. Adding those masks exposed the ambiguity; existing index
+  fixtures contained only unique IDs. Collection queries now reject duplicates.
+
+### Collection query refactoring
+
+#### Fixed
+- Collection query code in the core package depended on the SST demo, while
+  aliases and duplicated fill handling exposed inconsistent interfaces.
+  Project review traced these dependencies; earlier tests exercised the
+  demo entry point but did not check a standalone core import. The collection
+  query now lives in core, uses one public name per operation, and shares
+  geolocation fill handling with the builder.
+- Collection reports omitted selected stored bytes per source array. Review
+  found that SST-only accounting hid geolocation I/O; previous tests checked
+  observation counts rather than byte breakdowns. Reports now include each
+  selected array and decoded/kept over-fetch across all arrays.
+- Vectorized observation-time conversion could cast a float rounded to
+  2**63 nanoseconds instead of reporting an out-of-range value. Boundary
+  inspection during this refactor exposed the rounding; existing tests
+  exercised time addition but not float-to-int conversion at the upper limit.
+  The conversion now rejects that value and overflowing float operations
+  explicitly before casting.
+
+### Collection format
+
+#### Fixed
+- Collection indexes omitted cover-level provenance and readers ignored a
+  mismatched position encoding. Project review found the missing format
+  contract; earlier fixtures only checked the scheme name. New builds record
+  cover and dilation levels, and readers reject incompatible encodings and
+  level metadata. The optional chunk-time companion now has documented shape,
+  dtype and empty-sentinel rules, enforced by the cover reader.
+
+### Collection build scaling
+
+#### Fixed
+- A mid-build failure left an incomplete repository at the requested path,
+  and opening every dataset before writing made memory scale with collection
+  size. Project review traced the all-at-once builder; earlier tests
+  exercised admission failures but not a failure after writing began. Builds
+  now process and close one dataset at a time in a private staging directory
+  and publish only after committing all granules.
+- Collection builds repeated a CMR search for each granule and suppressed all
+  deprecation warnings. Review found both in the discovery path; previous
+  tests checked virtualization options, not discovery reuse or unrelated
+  warnings. Discovered records are reused and only the known VirtualiZarr
+  registry warning is filtered.
+
+#### Measured
+- The real CLI build for 30 MODIS-A granules from 2024-06-15 00:00–02:30
+  UTC completed in 15m 45.47s with peak RSS 372,424 KiB. The committed store
+  reopened with all 30 granule groups and corresponding index entries. A
+  fixed three-granule real build also completed.
+
+### Collection query correctness
+
+#### Fixed
+- Mixed quality-column availability could produce misaligned results or
+  silently skip a requested quality filter. Selected granules now reject
+  incompatible quality availability and missing filtered columns. Project
+  review found the mismatch; earlier fixtures lacked mixed-quality granules.
+- Documented UTC `Z` timestamps and timezone-aware values raised warnings
+  under strict warning handling. They now convert explicitly to UTC while
+  retaining nanosecond precision. Review exercised the README example;
+  earlier offline queries used integer or timezone-naive bounds.
+- Removed unmeasured collection false-negative fields and the CLI exit branch
+  that depended on their constant zero. Review traced the placeholder values;
+  earlier tests checked result counts, not the misleading result fields.
+
+### Packed observation times
+
+#### Fixed
+- Non-identity `sst_dtime` scale and offset metadata was ignored while
+  deriving time bounds and filtering observations, potentially pruning valid
+  data. Project review found this with a scaled synthetic granule; prior
+  tests and the real MODIS sample used unpacked seconds. Build admission now
+  rejects packed offsets before creating a repository, and queries reject
+  them even in time-pruned granules.
+
+### Collection pruning regression
+
+#### Fixed
+- Version-2 collection queries silently skipped granule-span pruning if its
+  index arrays were absent and accepted malformed span offsets or unchecked
+  spans in time-rejected granules. Readers now require and validate both
+  arrays before pruning. Mutation review found that disabling any
+  of the three pruning stages left the offline tests passing: hand-built
+  fixtures omitted spans and did not assert pruning counts. A builder-backed
+  three-granule spherical-oracle regression now detects each disabled stage.
+
 ### Collection query
 
 #### Added
@@ -30,18 +188,35 @@ tests missed them.
   or run an independent full-data geographic/time oracle.
 
 #### Real collection verification
-- The fixed three-GHRSST granule collection built into one Icechunk snapshot
-  in 101.29 seconds with 356,388 KB peak RSS. A real region/time query for
-  `2024-06-15T00:00:00Z` through `2024-06-15T00:10:30Z` considered 1 granule,
-  selected 1 granule and 2 of 4 source chunks, returned 187 observations, and
-  took 24.06 seconds. An independent full-data exact-polygon oracle expected
-  160 observations and found zero false negatives; 27 STARE approximation
-  extras are over-fetch, not missing observations. The query issued chunk-only
-  reads across SST, `sst_dtime`, latitude and longitude, and fetched 9,162,715
-  bytes of virtual source chunks by manifest length. The local Icechunk
-  snapshot was 393,216 bytes. CMR discovery found 331 distinct granules for
-  one day and 1,331 for four days; these inventories were not built, and
-  broader source-layout and network scaling remain unverified.
+
+#### Fixed
+- Replaced the planar latitude/longitude ray-cast used as the collection's
+  "exact polygon" oracle. The query ring is bounded by great-circle arcs; the
+  earlier test only happened to report zero misses because its land-heavy
+  region contained no valid observations in the edge mismatch. Found during
+  review by probing 4,000 points near the north edge: the STARE
+  query rejected 1,950 points just 0.001 degrees inside the planar edge.
+  Synthetic and network tests now recompute spherical convex-polygon
+  membership from unit vectors and great-circle edge normals, independent of
+  library code. The synthetic test failed under a deliberate all-chunks-pruned
+  mutation, then passed after restoration.
+
+#### Verified
+- The corrected open-ocean-side query (`2024-06-15T00:04:00Z` through
+  `00:06:00Z`, latitude `[-38, -38, -34, -34]`, longitude
+  `[12.5, 13.5, 13.5, 12.5]`) returned data from both consecutive granules
+  while the time window rejected the third. The independent oracle expected
+  9,571 observations (1,223 and 8,348 from the first two granules); the query
+  returned 9,980, with zero false negatives and 409 conservative STARE-cell
+  extras. It considered/selected 2 granules and selected 2 of 8 physical
+  chunks. The three-granule build remained 101.29 seconds, 356,388 KB peak RSS,
+  and a 393,216-byte local snapshot.
+- The previous query's 24.06-second latency and 9,162,715-byte estimate were
+  for its different land-heavy ring and are not measurements of the corrected
+  query. Corrected-query per-array byte and latency measurements are recorded
+  in a later measurement. CMR discovery found 331 granules for one day and 1,331 for
+  four days; these inventories were not built, and broader layout and network
+  scaling remain unverified.
 
 ### Real MODIS verification
 
@@ -60,7 +235,7 @@ tests missed them.
   respectively, with 16.17 and 370.04 decoded-byte over-fetch. The brute-force
   validation's full geolocation reads are excluded from selected-chunk bytes.
 
-### Demo steps 2–3
+### Demo query and store
 
 #### Added
 - `ChunkCoverMeta.chunk_slice`; `spans.intersects_each[_distinct]`.
@@ -118,10 +293,10 @@ tests missed them.
   `min` would make the test a superset. The
   (region 12, pixel 10) test case guards it.
 
-### Demo step 1
+### Demo inputs
 
 #### Added
-- Demo step 1: `virtualizarr_dggs.demo.inputs` —
+- `virtualizarr_dggs.demo.inputs` —
   `find_granules` (CMR), `probe` (credential-free DMR++ existence),
   `open_virtual` (earthaccess `virtualize`, indirect access), and
   `python -m virtualizarr_dggs.demo`. Finding: the MODIS_A-JPL-L2P-v2019.0

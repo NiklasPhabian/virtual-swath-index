@@ -324,6 +324,32 @@ def test_open_virtual_searches_by_name_and_virtualizes_indirect(monkeypatch, umm
     assert kw["parallel"] is False
 
 
+def test_open_virtual_reuses_discovery_record_without_second_cmr_search(monkeypatch, cmr_page):
+    records = []
+    ref = inputs.find_granules(inputs.DEFAULT_SHORT_NAME, ("start", "end"), limit=1,
+                               fetch_json=lambda _: cmr_page)[0]
+    _fake_earthaccess(
+        monkeypatch, login=lambda **_: _Auth(True),
+        search_data=lambda **_: pytest.fail("unexpected second CMR query"),
+        virtualize=lambda granules, **_: records.extend(granules) or "dataset",
+        DataGranule=lambda record: record,
+    )
+    assert inputs.open_virtual(ref) == "dataset"
+    assert records == [cmr_page["items"][0]]
+
+
+def test_open_virtual_does_not_hide_unrelated_deprecation_warnings(monkeypatch, umm):
+    def virtualize(*args, **kwargs):
+        warnings.warn("unrelated deprecation", DeprecationWarning)
+
+    _fake_earthaccess(monkeypatch, login=lambda **_: _Auth(True),
+                      search_data=lambda **_: ["g"], virtualize=virtualize)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        with pytest.raises(DeprecationWarning, match="unrelated"):
+            inputs.open_virtual(inputs.GranuleRef.from_umm(umm))
+
+
 @pytest.mark.network
 def test_modis_a_l2p_sidecar_opens_as_virtual_dataset_with_swath_geolocation():
     refs = inputs.find_granules(

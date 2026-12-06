@@ -8,12 +8,11 @@ import sys
 import numpy as np
 import zarr
 
-from ..query import read_geolocation
+from ..query import read_geolocation, run_collection_query
 from . import inputs
 from .query import (
     format_collection_query_report,
     format_query_report,
-    run_collection_query,
     run_query,
 )
 from .store import build_collection_store, build_store, declares_podaac_container, open_repo
@@ -82,8 +81,15 @@ def _build(args) -> int:
 
 def _collection_build(args) -> int:
     try:
-        refs = inputs.find_demo_collection()
-    except LookupError as exc:
+        if args.start is None and args.end is None and args.limit is None:
+            refs = inputs.find_demo_collection()
+        elif args.start is not None and args.end is not None and args.limit is not None and args.limit > 0:
+            refs = inputs.find_granules(SHORT_NAME, (args.start, args.end), limit=args.limit)
+            if not refs:
+                raise LookupError("no granules found for the requested interval")
+        else:
+            raise ValueError("collection-build requires --start, --end, and a positive --limit together")
+    except (LookupError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     report = build_collection_store(
@@ -135,7 +141,7 @@ def _query(args) -> int:
         print("\n".join(format_collection_query_report(result)))
         for granule_id in result.granule_ids:
             print(f"granule: {granule_id}")
-        return 0 if result.false_negatives == 0 else 1
+        return 0
     if args.region:
         rlat, rlon = args.region
     else:
@@ -166,6 +172,9 @@ def main(argv: list[str] | None = None) -> int:
     cb.add_argument("--repo", required=True)
     cb.add_argument("--level", type=int, default=10)
     cb.add_argument("--dilation-level", type=int, default=13)
+    cb.add_argument("--start", default=None, help="first UTC granule time")
+    cb.add_argument("--end", default=None, help="last UTC granule time")
+    cb.add_argument("--limit", type=int, default=None, help="maximum granules")
     cb.set_defaults(fn=_collection_build)
     qp = sub.add_parser("query", help="step 3: region query with over-fetch and false-negative check")
     qp.add_argument("--repo", required=True)

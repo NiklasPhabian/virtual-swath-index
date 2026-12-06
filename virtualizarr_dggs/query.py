@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import numbers
 import struct
 from collections.abc import Sequence
 
@@ -37,20 +36,30 @@ def fetched_bytes(array: zarr.Array, mask: np.ndarray) -> int:
     return int(sum(sync(array.store.getsize(key)) for key in chunk_keys(array, mask)))
 
 
+def fill_values(array: zarr.Array) -> list[object]:
+    values = []
+    for key in ("_FillValue", "missing_value"):
+        if key not in array.attrs:
+            continue
+        fill = array.attrs[key]
+        if isinstance(fill, str):
+            try:
+                fill = struct.unpack("<d", base64.b64decode(fill, validate=True))[0]
+            except (binascii.Error, ValueError, struct.error) as exc:
+                raise ConventionError(f"{array.path!r} has an invalid encoded {key}") from exc
+        arr = np.asarray(fill)
+        if arr.dtype.kind not in "iuf" or (key == "_FillValue" and arr.ndim != 0):
+            raise ConventionError(f"{array.path!r} has a non-numeric or non-scalar {key}")
+        values.extend(arr.ravel().tolist())
+    return values
+
+
 def read_geolocation(array: zarr.Array, selection=...) -> np.ndarray:
-    """Read coordinates as floats, replacing declared fill values with NaN."""
+    """Read coordinates as floats, replacing declared missing values with NaN."""
     values = np.array(array[selection], dtype=np.float64, copy=True)
-    if "_FillValue" not in array.attrs:
-        return values
-    fill = array.attrs["_FillValue"]
-    if isinstance(fill, str):
-        try:
-            fill = struct.unpack("<d", base64.b64decode(fill, validate=True))[0]
-        except (binascii.Error, ValueError, struct.error) as exc:
-            raise ConventionError(f"{array.path!r} has an invalid encoded _FillValue") from exc
-    if not isinstance(fill, numbers.Real) or isinstance(fill, bool):
-        raise ConventionError(f"{array.path!r} has a non-numeric _FillValue")
-    values[values == fill] = np.nan
+    values[~np.isfinite(values)] = np.nan
+    for fill in fill_values(array):
+        values[values == fill] = np.nan
     return values
 
 
@@ -101,10 +110,6 @@ def pixels_in_region(lat: np.ndarray, lon: np.ndarray, region: np.ndarray, *, sc
 
 
 def run_collection_query(*args, **kwargs):
-    """Run the collection-level demo query without moving collection semantics into chunk algebra."""
-    from .demo.query import run_collection_query as run_demo_collection_query
-
-    return run_demo_collection_query(*args, **kwargs)
-
-
-query_collection = run_collection_query
+    """Run an SST collection query."""
+    from .collection import run_collection_query as run
+    return run(*args, **kwargs)

@@ -1,3 +1,6 @@
+import datetime as dt
+import json
+import os
 import subprocess
 import sys
 
@@ -6,6 +9,7 @@ import pytest
 import zarr
 
 from virtualizarr_dggs import query as q
+from virtualizarr_dggs.convention import ConventionError
 from virtualizarr_dggs.covers import ChunkCovers
 from virtualizarr_dggs.demo import cli
 from virtualizarr_dggs.demo import query as demo_query
@@ -17,6 +21,27 @@ ARR = "sea_surface_temperature"
 # the far chunks out of the region cells, giving the partial selection the assertions below require.
 RING_LAT = np.array([30.00, 30.00, 30.02, 30.02])
 RING_LON = np.array([-120.0, -119.98, -119.98, -120.0])
+
+
+def _unit_sphere_points(lat, lon):
+    lat_rad = np.deg2rad(np.asarray(lat, dtype=np.float64))
+    lon_rad = np.deg2rad(np.asarray(lon, dtype=np.float64))
+    return np.stack(
+        (
+            np.cos(lat_rad) * np.cos(lon_rad),
+            np.cos(lat_rad) * np.sin(lon_rad),
+            np.sin(lat_rad),
+        ),
+        axis=-1,
+    )
+
+
+def _inside_spherical_convex_polygon(lat, lon, ring_lat, ring_lon):
+    vertices = _unit_sphere_points(ring_lat, ring_lon)
+    edge_normals = np.cross(vertices, np.roll(vertices, -1, axis=0))
+    orientation = np.sign(edge_normals @ vertices.sum(axis=0))
+    points = _unit_sphere_points(lat, lon)
+    return np.all((points @ edge_normals.T) * orientation >= 0.0, axis=-1)
 
 
 @pytest.fixture(params=["native_store", "native_store_l2p"])
@@ -37,7 +62,7 @@ def covered_root(request, stare):
 # has a unique region_level ancestor, so testing at pixel_level or at region_level agrees exactly) --
 # confirmed by sweeping many ring placements with no divergence. The max/min choice only matters when
 # pixel_level < region_level (a coarser pixel footprint can spuriously straddle a finer region cell), so
-# this ordering is needed to make the `min` mutation in Step 5 observably wrong.
+# this ordering is needed to make the `min` mutation observably wrong.
 @pytest.mark.parametrize(("region_level", "pixel_level"), [(11, 11), (12, 10)])
 def test_run_query_has_no_false_negatives_and_consistent_counts(covered_root, stare, region_level, pixel_level):
     _, root = covered_root
@@ -49,6 +74,7 @@ def test_run_query_has_no_false_negatives_and_consistent_counts(covered_root, st
     region = stare.region_cover(RING_LAT, RING_LON, region_level)
     mask = covers.intersecting(region, stare)
     assert rep.n_chunks_selected == int(mask.sum())
+    np.testing.assert_array_equal(rep.chunk_mask, mask)
     lat_all, lon_all = root["lat"][:], root["lon"][:]
     expected_kept = q.pixels_in_region(lat_all, lon_all, region, scheme=stare, level=max(region_level, pixel_level))
     assert rep.pixels_kept == int(expected_kept.sum())
@@ -189,6 +215,437 @@ def _write_collection_granule(root, granule_id, lat, lon, sst, dtime, *, referen
     return granule_time_bounds
 
 
+def _write_index_spans(root, index, ids):
+    extents = [ChunkCovers.open(root[f"granules/{name}"], ARR).extent for name in ids]
+    offsets = np.concatenate(([0], np.cumsum([len(extent) for extent in extents]))).astype(np.int64)
+    flat = np.concatenate(extents, axis=0)
+    index.create_array("granule_span_offsets", data=offsets, chunks=offsets.shape)
+    index.create_array("granule_spans", data=flat, chunks=(max(1, len(flat)), 2))
+
+
+@pytest.fixture
+def built_pruning_collection(tmp_path, stare):
+    import xarray as xr
+    import virtualizarr  # noqa: F401
+    from virtualizarr_dggs.demo.inputs import GranuleRef
+
+    names = ("near", "far", "late")
+    datasets = {}
+    for name in names:
+        lat0, lon0 = (45.0, 10.0) if name == "far" else (30.1 if name == "late" else 30.0, -120.0)
+        lat = np.broadcast_to(np.linspace(lat0, lat0 + 0.1, 40)[:, None], (40, 30)).copy()
+        lon = np.broadcast_to(np.linspace(lon0, lon0 + 0.1, 30)[None, :], (40, 30)).copy()
+        dtime = np.full((1, 40, 30), 5, dtype=np.int16)
+        dtime[:, :, 15:] = 100
+        ds = xr.Dataset(
+            {
+                ARR: (("time", "nj", "ni"), np.full((1, 40, 30), 290, dtype=np.int16)),
+                "sst_dtime": (("time", "nj", "ni"), dtime, {"units": "seconds", "_FillValue": -32768}),
+                "lat": (("nj", "ni"), lat),
+                "lon": (("nj", "ni"), lon),
+            },
+            coords={"time": [np.datetime64("2024-06-15T00:10:00" if name == "late"
+                                          else "2024-06-15T00:00:00", "ns")]},
+        )
+        for variable in (ARR, "sst_dtime"):
+            ds[variable].encoding["chunks"] = (1, 20, 15)
+        for variable in ("lat", "lon"):
+            ds[variable].encoding["chunks"] = (20, 15)
+        datasets[name] = ds
+    refs = [GranuleRef(short_name="test", name=name, https_url=f"https://example.test/{name}.nc",
+                       s3_url=None, size=None) for name in names]
+    path = tmp_path / "built-collection"
+    with pytest.warns(UserWarning, match="entirely non-virtual"):
+        demo_store.build_collection_store(path, refs, open_fn=lambda ref: datasets[ref.name],
+                                          scheme=stare, level=12, dilation_level=14)
+    root = zarr.open_group(demo_store.open_repo(path).readonly_session("main").store, mode="r")
+    return root, datasets
+
+
+def test_built_collection_prunes_each_stage_and_preserves_spherical_observations(built_pruning_collection, stare):
+    root, datasets = built_pruning_collection
+    region_lat = np.array([29.9, 29.9, 30.3, 30.3])
+    region_lon = np.array([-120.1, -119.8, -119.8, -120.1])
+    start = int(np.datetime64("2024-06-15T00:00:00", "ns").astype(np.int64))
+    for end_seconds, expected_count, granules, total, selected in (
+        (10, 600, 1, 4, 2),
+        (610, 1800, 2, 8, 6),
+    ):
+        end = start + end_seconds * 1_000_000_000
+        expected = set()
+        for name, ds in datasets.items():
+            lat, lon = ds["lat"].values, ds["lon"].values
+            times = ds["time"].values[0].astype("datetime64[ns]").astype(np.int64) + (
+                ds["sst_dtime"].values[0].astype(np.int64) * 1_000_000_000
+            )
+            inside = _inside_spherical_convex_polygon(lat, lon, region_lat, region_lon)
+            for i, j in np.argwhere(inside & (times >= start) & (times <= end)):
+                expected.add((name, int(i), int(j), int(ds[ARR].values[0, i, j]), int(times[i, j])))
+        result = q.run_collection_query(
+            root, region_lat, region_lon, start=start, end=end,
+            scheme=stare, region_level=12, pixel_level=13,
+        )
+        observed = set(zip(result.producer_granule_id.tolist(), result.source_i.tolist(),
+                           result.source_j.tolist(), result.sst_raw.astype(np.int64).tolist(),
+                           result.observation_time_ns.tolist(), strict=True))
+        assert len(expected) == expected_count
+        assert observed == expected
+        assert result.n_granules_considered == granules
+        assert result.n_chunks_total == total
+        assert result.n_chunks_selected == selected
+
+
+def test_collection_query_reports_selected_stored_bytes(built_pruning_collection, stare):
+    from zarr.core.sync import sync
+
+    root, _ = built_pruning_collection
+    result = q.run_collection_query(
+        root, np.array([29.9, 29.9, 30.3, 30.3]),
+        np.array([-120.1, -119.8, -119.8, -120.1]),
+        start="2024-06-15T00:00:00", end="2024-06-15T00:00:10",
+        scheme=stare, region_level=12, pixel_level=13,
+    )
+    expected = {}
+    group = root["granules/near"]
+    for name in (ARR, "sst_dtime", "lat", "lon"):
+        arr = group[name]
+        indices = [(0, 0, 0), (0, 1, 0)] if arr.ndim == 3 else [(0, 0), (1, 0)]
+        expected[name] = sum(sync(arr.store.getsize(
+            f"{arr.path}/{arr.metadata.chunk_key_encoding.encode_chunk_key(index)}"
+        )) for index in indices)
+    assert result.stored_bytes_by_array == expected
+    assert result.decoded_overfetch == 1.0
+
+
+def test_collection_query_returns_its_pruned_chunk_masks(built_pruning_collection, stare):
+    root, _ = built_pruning_collection
+    result = q.run_collection_query(
+        root, np.array([29.9, 29.9, 30.3, 30.3]),
+        np.array([-120.1, -119.8, -119.8, -120.1]),
+        start="2024-06-15T00:00:00", end="2024-06-15T00:10:10",
+        scheme=stare, region_level=12, pixel_level=13,
+    )
+    assert set(result.chunk_masks) == {"near", "late"}
+    np.testing.assert_array_equal(result.chunk_masks["near"], [[[True, True], [True, True]]])
+    np.testing.assert_array_equal(result.chunk_masks["late"], [[[True, False], [True, False]]])
+
+
+def test_collection_query_rejects_duplicate_granule_ids(built_pruning_collection, tmp_path, stare):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    root = zarr.open_group(repo.writable_session("main").store, mode="r+")
+    root["collection/index/granule_id"][2] = "near"
+    with pytest.raises(ConventionError, match="duplicate granule"):
+        q.run_collection_query(
+            root, np.array([29.9, 29.9, 30.3, 30.3]),
+            np.array([-120.1, -119.8, -119.8, -120.1]),
+            start="2024-06-15T00:00:00", end="2024-06-15T00:10:10",
+            scheme=stare, region_level=12, pixel_level=13,
+        )
+
+
+def test_core_collection_query_never_imports_demo(built_pruning_collection, tmp_path):
+    script = """
+import sys
+import icechunk
+import numpy as np
+import zarr
+from virtualizarr_dggs.query import run_collection_query
+from virtualizarr_dggs.schemes.stare import StareScheme
+repo = icechunk.Repository.open(icechunk.local_filesystem_storage(sys.argv[1]))
+root = zarr.open_group(repo.readonly_session("main").store, mode="r")
+result = run_collection_query(
+    root, np.array([29.9, 29.9, 30.3, 30.3]), np.array([-120.1, -119.8, -119.8, -120.1]),
+    start="2024-06-15T00:00:00", end="2024-06-15T00:00:10",
+    scheme=StareScheme(), region_level=12, pixel_level=13,
+)
+assert result.n_observations == 600
+assert not any(name == "virtualizarr_dggs.demo" or name.startswith("virtualizarr_dggs.demo.")
+               for name in sys.modules)
+"""
+    proc = subprocess.run([sys.executable, "-W", "error", "-c", script,
+                           str(tmp_path / "built-collection")], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_measurement_cache_replays_source_chunks_without_source_reads(built_pruning_collection, monkeypatch):
+    from zarr.core.buffer import default_buffer_prototype
+    from zarr.core.sync import sync
+
+    from virtualizarr_dggs.demo.measure import _SourceChunkCache
+
+    root, _ = built_pruning_collection
+    source = root["granules/near/lat"]
+    mask = np.zeros(source.cdata_shape, dtype=bool)
+    mask[0, 0] = True
+    key = q.chunk_keys(source, mask)[0]
+    cache = _SourceChunkCache(root.store)
+    prototype = default_buffer_prototype()
+    expected = sync(cache.get(key, prototype)).to_bytes()
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("replay attempted a source read")
+
+    monkeypatch.setattr(root.store, "get", forbidden)
+    cache.replay = True
+    assert sync(cache.get(key, prototype)).to_bytes() == expected
+    with pytest.raises(RuntimeError, match="not cached"):
+        sync(cache.get(f"{key}/missing", prototype))
+
+
+def test_measurement_cache_getsize_does_not_fetch_source_chunk(built_pruning_collection, monkeypatch):
+    from zarr.core.sync import sync
+
+    from virtualizarr_dggs.demo.measure import _SourceChunkCache
+
+    root, _ = built_pruning_collection
+    source = root["granules/near/lat"]
+    mask = np.zeros(source.cdata_shape, dtype=bool)
+    mask[0, 0] = True
+    key = q.chunk_keys(source, mask)[0]
+    expected = sync(root.store.getsize(key))
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("size accounting fetched source bytes")
+
+    monkeypatch.setattr(root.store, "get", forbidden)
+    assert sync(_SourceChunkCache(root.store).getsize(key)) == expected
+
+
+def test_measurement_script_reports_offline_collection_query(built_pruning_collection, tmp_path):
+    from zarr.core.sync import sync
+
+    env = dict(os.environ, NETRC="/nonexistent")
+    for key in ("EARTHDATA_USERNAME", "EARTHDATA_PASSWORD", "EARTHDATA_TOKEN"):
+        env.pop(key, None)
+    proc = subprocess.run([
+        sys.executable, "-W", "error", "-m", "virtualizarr_dggs.demo.measure",
+        "--repo", str(tmp_path / "built-collection"), "--existing",
+        "--region", "29.9,-120.1,29.9,-119.8,30.3,-119.8,30.3,-120.1",
+        "--start", "2024-06-15T00:00:00Z", "--end", "2024-06-15T00:00:10Z",
+    ], capture_output=True, text=True, env=env)
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["observations"] == 600
+    assert set(result["stored_bytes_by_array"]) == {ARR, "sst_dtime", "lat", "lon"}
+    assert result["source_read_seconds"] > 0
+    assert result["other_query_seconds"] >= 0
+    assert result["source_fetch_seconds"] > 0
+    assert result["cached_query_seconds"] > 0
+    assert result["cached_source_chunks"] > 0
+    assert result["cached_query_observations"] == result["observations"]
+    assert result["snapshot_logical_bytes"] > 0
+    assert result["collection_granules"] == 3
+    root, _ = built_pruning_collection
+    expected_index_bytes = sum(
+        sync(array.store.getsize(
+            f"{array.path}/{array.metadata.chunk_key_encoding.encode_chunk_key(chunk)}"
+        ))
+        for _, array in root["collection/index"].arrays()
+        for chunk in np.ndindex(array.cdata_shape)
+    )
+    assert result["index_stored_bytes"] == expected_index_bytes
+    assert result["build_peak_rss_kib"] is None
+    assert result["peak_rss_kib"] > 0
+
+
+def test_measurement_records_peak_memory_before_query(built_pruning_collection, tmp_path, monkeypatch, capsys):
+    from virtualizarr_dggs.demo import measure
+
+    monkeypatch.setattr(measure.cli, "edl_token", lambda: None)
+    monkeypatch.setattr(measure.inputs, "find_demo_collection", lambda: [object()])
+    monkeypatch.setattr(measure, "build_collection_store", lambda *args, **kwargs: None)
+    peaks = iter([100, 200])
+    monkeypatch.setattr(measure, "_peak_rss_kib", lambda: next(peaks))
+    assert measure.main([
+        "--repo", str(tmp_path / "built-collection"),
+        "--region", "29.9,-120.1,29.9,-119.8,30.3,-119.8,30.3,-120.1",
+        "--start", "2024-06-15T00:00:00Z", "--end", "2024-06-15T00:00:10Z",
+    ]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["build_peak_rss_kib"] == 100
+    assert result["peak_rss_kib"] == 200
+
+
+def test_measurement_emits_durable_progress_and_passes_checkpoint(tmp_path, monkeypatch, capsys):
+    from virtualizarr_dggs.demo import measure
+
+    monkeypatch.setattr(measure.cli, "edl_token", lambda: None)
+    monkeypatch.setattr(measure.inputs, "find_demo_collection", lambda: [object()])
+
+    def interrupted_build(*args, **kwargs):
+        assert kwargs["checkpoint_path"] == tmp_path / "checkpoint"
+        kwargs["progress"](12, 100, 10, "g11")
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(measure, "build_collection_store", interrupted_build)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        measure.main(["--repo", str(tmp_path / "collection"), "--checkpoint", str(tmp_path / "checkpoint")])
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "12/100" in output.err
+    assert "10/100" in output.err
+    assert "g11" in output.err
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    [
+        ("missing_spans", "granule_spans"),
+        ("missing_offsets", "granule_span_offsets"),
+        ("nonzero_start", "granule_span_offsets"),
+        ("bad_end", "granule_span_offsets"),
+        ("inverted_span", "granule_spans"),
+    ],
+)
+def test_version_two_rejects_invalid_granule_spans(built_pruning_collection, stare, defect, message):
+    root, _ = built_pruning_collection
+    editable = zarr.group()
+    index = editable.create_group("collection").create_group("index")
+    source = root["collection/index"]
+    index.attrs.update(dict(source.attrs))
+    for name in ("granule_id", "group_path", "granule_observation_time_bounds_ns",
+                 "granule_span_offsets", "granule_spans"):
+        if name == "granule_spans" and defect == "missing_spans":
+            continue
+        if name == "granule_span_offsets" and defect == "missing_offsets":
+            continue
+        data = source[name][:]
+        if name == "granule_span_offsets" and defect == "nonzero_start":
+            data[0] = 1
+        if name == "granule_span_offsets" and defect == "bad_end":
+            data[-1] += 1
+        if name == "granule_spans" and defect == "inverted_span":
+            data[-1] = [2, 1]
+        index.create_array(name, data=data, chunks=data.shape)
+    with pytest.raises(ConventionError, match=message):
+        q.run_collection_query(
+            editable, RING_LAT, RING_LON, start=0, end=0,
+            scheme=stare, region_level=11, pixel_level=13,
+        )
+
+
+@pytest.mark.parametrize(("key", "value"), [("scale_factor", 60), ("add_offset", 5)])
+def test_query_rejects_packed_time_offsets_even_in_time_pruned_granule(
+    built_pruning_collection, tmp_path, stare, key, value
+):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    root["granules/late/sst_dtime"].attrs[key] = value
+    with pytest.raises(ConventionError, match="sst_dtime.*" + key):
+        q.run_collection_query(
+            root, RING_LAT, RING_LON, start=0, end=0,
+            scheme=stare, region_level=11, pixel_level=13,
+        )
+
+
+@pytest.mark.parametrize(("key", "value"), [("position_encoding", "leaf_range_v1"), ("level", 4)])
+def test_query_rejects_collection_spatial_summary_mismatch(built_pruning_collection, tmp_path, stare, key, value):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    index = root["collection/index"]
+    spatial = dict(index.attrs["spatial_summary"])
+    spatial[key] = value
+    index.attrs["spatial_summary"] = spatial
+    with pytest.raises(ConventionError, match=key):
+        q.run_collection_query(
+            root, RING_LAT, RING_LON, start=0, end=0,
+            scheme=stare, region_level=11, pixel_level=13,
+        )
+
+
+@pytest.mark.parametrize("quality_filter", [None, np.array([3])])
+def test_query_rejects_mixed_quality_columns(built_pruning_collection, tmp_path, stare, quality_filter):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    root["granules/near"].create_array(
+        "quality_level", data=np.full((1, 40, 30), 3, dtype=np.int16), chunks=(1, 20, 15),
+    )
+    with pytest.raises(ConventionError, match="quality"):
+        q.run_collection_query(
+            root, np.array([29.9, 29.9, 30.3, 30.3]),
+            np.array([-120.1, -119.8, -119.8, -120.1]),
+            start="2024-06-15T00:00:00", end="2024-06-15T00:10:10",
+            scheme=stare, region_level=12, pixel_level=13, quality_filter=quality_filter,
+        )
+
+
+def test_query_rejects_quality_filter_when_quality_absent(built_pruning_collection, stare):
+    root, _ = built_pruning_collection
+    with pytest.raises(ConventionError, match="quality"):
+        q.run_collection_query(
+            root, np.array([29.9, 29.9, 30.3, 30.3]),
+            np.array([-120.1, -119.8, -119.8, -120.1]),
+            start="2024-06-15T00:00:00", end="2024-06-15T00:00:10",
+            scheme=stare, region_level=12, pixel_level=13, quality_filter=np.array([3]),
+        )
+
+
+def test_query_returns_aligned_filtered_quality_values(built_pruning_collection, tmp_path, stare):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    session = repo.writable_session("main")
+    root = zarr.open_group(session.store, mode="r+")
+    values = np.full((1, 40, 30), 2, dtype=np.int16)
+    values[:, :20, :] = 3
+    root["granules/near"].create_array("quality_level", data=values, chunks=(1, 20, 15))
+    result = q.run_collection_query(
+        root, np.array([29.9, 29.9, 30.3, 30.3]),
+        np.array([-120.1, -119.8, -119.8, -120.1]),
+        start="2024-06-15T00:00:00", end="2024-06-15T00:00:10",
+        scheme=stare, region_level=12, pixel_level=13, quality_filter=np.array([3]),
+    )
+    assert result.n_observations == 300
+    assert result.quality_level.shape == (300,)
+    assert np.all(result.quality_level == 3)
+    assert np.all(result.source_i < 20)
+
+
+@pytest.mark.parametrize(("start", "end"), [
+    ("2024-06-15T00:00:05Z", "2024-06-15T00:00:05Z"),
+    ("2024-06-15T02:00:05+02:00", "2024-06-14T17:00:05-07:00"),
+    (dt.datetime.fromisoformat("2024-06-15T02:00:05+02:00"),
+     dt.datetime.fromisoformat("2024-06-14T17:00:05-07:00")),
+])
+def test_query_accepts_utc_and_offset_aware_time_bounds(built_pruning_collection, stare, start, end):
+    root, _ = built_pruning_collection
+    result = q.run_collection_query(
+        root, np.array([29.9, 29.9, 30.3, 30.3]),
+        np.array([-120.1, -119.8, -119.8, -120.1]),
+        start=start, end=end, scheme=stare, region_level=12, pixel_level=13,
+    )
+    assert result.n_observations == 600
+    assert not hasattr(result, "false_negatives")
+    assert not hasattr(result, "false_negatives_verified")
+
+
+def test_query_preserves_nanosecond_precision_in_utc_time_bounds(built_pruning_collection, stare):
+    root, _ = built_pruning_collection
+    result = q.run_collection_query(
+        root, np.array([29.9, 29.9, 30.3, 30.3]),
+        np.array([-120.1, -119.8, -119.8, -120.1]),
+        start="2024-06-15T00:00:05.000000001Z", end="2024-06-15T00:00:06Z",
+        scheme=stare, region_level=12, pixel_level=13,
+    )
+    assert result.n_observations == 0
+
+
+def test_cli_collection_query_accepts_readme_utc_bounds(built_pruning_collection, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "edl_token", lambda: None)
+    code = cli.main([
+        "query", "--repo", str(tmp_path / "built-collection"),
+        "--region", "29.9,-120.1,29.9,-119.8,30.3,-119.8,30.3,-120.1",
+        "--start", "2024-06-15T00:00:00Z", "--end", "2024-06-15T00:10:30Z",
+        "--region-level", "12", "--pixel-level", "13",
+    ])
+    assert code == 0
+    output = capsys.readouterr().out
+    assert "false negatives: not independently verified" in output
+    assert "stored bytes by array:" in output
+    assert "over-fetch (decoded/kept, all arrays):" in output
+
+
 def test_run_collection_query_rejects_granule_and_returns_exact_observations(tmp_path, stare):
     root = zarr.group(store=tmp_path / "collection.zarr", overwrite=True)
     reference_ns = np.datetime64("2024-06-15T00:00:00", "ns").astype(np.int64)
@@ -227,15 +684,16 @@ def test_run_collection_query_rejects_granule_and_returns_exact_observations(tmp
                          [reference_ns, reference_ns + 2_000_000_000]], dtype=np.int64),
         chunks=(2, 2),
     )
+    _write_index_spans(root, index, ("g0", "g1"))
 
     region_lat = np.array([29.97, 29.97, 30.02, 30.02])
     region_lon = np.array([-120.02, -119.96, -119.96, -120.02])
-    result = demo_query.run_collection_query(
+    result = q.run_collection_query(
         root,
         region_lat,
         region_lon,
-        start_ns=reference_ns,
-        end_ns=reference_ns + 1_500_000_000,
+        start=reference_ns,
+        end=reference_ns + 1_500_000_000,
         scheme=stare,
         region_level=11,
         pixel_level=13,
@@ -243,7 +701,7 @@ def test_run_collection_query_rejects_granule_and_returns_exact_observations(tmp
     )
 
     assert tuple(result.granule_ids) == ("g0",)
-    assert result.n_granules_considered == 2
+    assert result.n_granules_considered == 1
     assert result.n_observations == 3
     np.testing.assert_array_equal(result.sea_surface_temperature, np.array([290, 291, 292], dtype=np.float64))
     np.testing.assert_array_equal(result.source_i, np.array([0, 0, 1], dtype=np.int64))
@@ -253,17 +711,17 @@ def test_run_collection_query_rejects_granule_and_returns_exact_observations(tmp
         np.array([reference_ns, reference_ns + 1_000_000_000, reference_ns + 1_000_000_000], dtype=np.int64),
     )
 
-    decoded = demo_query.run_collection_query(
+    decoded = q.run_collection_query(
         root,
         region_lat,
         region_lon,
-        start_ns=reference_ns,
-        end_ns=reference_ns + 1_500_000_000,
+        start=reference_ns,
+        end=reference_ns + 1_500_000_000,
         scheme=stare,
         region_level=11,
         pixel_level=13,
         array=ARR,
-        decode_sst=True,
+        decode=True,
     )
     np.testing.assert_array_equal(decoded.sst_raw, np.array([290, 291, 292], dtype=np.float64))
     np.testing.assert_array_equal(
@@ -295,6 +753,7 @@ def test_run_collection_query_reads_only_selected_source_chunks(tmp_path, stare,
         data=np.asarray([[reference_ns, reference_ns + 1_000_000_000]], dtype=np.int64),
         chunks=(1, 2),
     )
+    _write_index_spans(root, index, ("g0",))
 
     from zarr.core.array import Array
 
@@ -307,12 +766,12 @@ def test_run_collection_query_reads_only_selected_source_chunks(tmp_path, stare,
 
     monkeypatch.setattr(Array, "__getitem__", tracked_getitem)
 
-    demo_query.run_collection_query(
+    q.run_collection_query(
         root,
         np.array([29.97, 29.97, 30.02, 30.02]),
         np.array([-120.02, -119.96, -119.96, -120.02]),
-        start_ns=reference_ns,
-        end_ns=reference_ns,
+        start=reference_ns,
+        end=reference_ns,
         scheme=stare,
         region_level=11,
         pixel_level=13,
@@ -354,20 +813,9 @@ def test_run_collection_query_matches_independent_full_data_geographic_and_time_
         data=np.asarray([[reference_ns, reference_ns + 1_000_000_000]], dtype=np.int64),
         chunks=(1, 2),
     )
+    _write_index_spans(root, index, ("g0",))
     region_lat = np.array([29.97, 29.97, 30.02, 30.02])
     region_lon = np.array([-120.02, -119.96, -119.96, -120.02])
-
-    def point_in_ring(point_lat, point_lon):
-        inside = False
-        for (lat_a, lon_a), (lat_b, lon_b) in zip(
-            zip(region_lat, region_lon, strict=True),
-            zip(np.roll(region_lat, -1), np.roll(region_lon, -1), strict=True),
-        ):
-            if (lon_a > point_lon) != (lon_b > point_lon):
-                crossing_lat = lat_a + (point_lon - lon_a) * (lat_b - lat_a) / (lon_b - lon_a)
-                if point_lat < crossing_lat:
-                    inside = not inside
-        return inside
 
     start_ns = reference_ns
     end_ns = reference_ns + 1_000_000_000
@@ -377,15 +825,20 @@ def test_run_collection_query_matches_independent_full_data_geographic_and_time_
             if sst[i, j] == -32768 or dtime[i, j] == -32768:
                 continue
             observation_ns = reference_ns + int(dtime[i, j]) * 1_000_000_000
-            if point_in_ring(float(lat[i, j]), float(lon[i, j])) and start_ns <= observation_ns <= end_ns:
+            if (
+                _inside_spherical_convex_polygon(
+                    float(lat[i, j]), float(lon[i, j]), region_lat, region_lon
+                )
+                and start_ns <= observation_ns <= end_ns
+            ):
                 expected.append((i, j, int(sst[i, j]), int(observation_ns)))
 
-    result = demo_query.run_collection_query(
+    result = q.run_collection_query(
         root,
         region_lat,
         region_lon,
-        start_ns=start_ns,
-        end_ns=end_ns,
+        start=start_ns,
+        end=end_ns,
         scheme=stare,
         region_level=11,
         pixel_level=13,
@@ -423,9 +876,10 @@ def test_run_collection_query_rejects_mismatched_geolocation_chunks(tmp_path, st
         data=np.asarray([[reference_ns, reference_ns + 1_000_000_000]], dtype=np.int64),
         chunks=(1, 2),
     )
+    _write_index_spans(root, index, ("g0",))
 
-    with pytest.raises(demo_query.ConventionError, match="lat.*shape/chunks"):
-        demo_query.run_collection_query(
+    with pytest.raises(ConventionError, match="lat.*shape/chunks"):
+        q.run_collection_query(
             root,
             np.array([29.97, 29.97, 30.02, 30.02]),
             np.array([-120.02, -119.96, -119.96, -120.02]),
@@ -556,6 +1010,22 @@ def test_cli_collection_build_reports_missing_inventory(monkeypatch, tmp_path, c
     assert "required demo granule" in capsys.readouterr().err
 
 
+def test_cli_collection_build_accepts_time_window_and_limit(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    refs = [SimpleNamespace(name="g0")]
+    calls = []
+    monkeypatch.setattr(cli.inputs, "find_granules",
+                        lambda short_name, temporal, *, limit: calls.append((short_name, temporal, limit)) or refs)
+    monkeypatch.setattr(cli, "edl_token", lambda: None)
+    monkeypatch.setattr(cli, "build_collection_store", lambda path, granules, **kwargs:
+                        SimpleNamespace(granule_ids=("g0",), group_paths=("granules/g0",)))
+    assert cli.main(["collection-build", "--repo", str(tmp_path / "repo"),
+                     "--start", "2024-06-15T00:00:00Z", "--end", "2024-06-16T00:00:00Z",
+                     "--limit", "30"]) == 0
+    assert calls == [(cli.SHORT_NAME, ("2024-06-15T00:00:00Z", "2024-06-16T00:00:00Z"), 30)]
+
+
 def test_bare_module_invocation_still_runs_inputs_help():
     proc = subprocess.run([sys.executable, "-m", "virtualizarr_dggs.demo", "--help"], capture_output=True, text=True)
     assert (
@@ -653,12 +1123,10 @@ def test_collection_query_real_three_granules_has_zero_exact_polygon_false_negat
         mode="r",
     )
 
-    ring_lat = np.array([-27.835845947265625, -27.835845947265625,
-                         -23.835845947265625, -23.835845947265625])
-    ring_lon = np.array([14.069015502929688, 18.069015502929688,
-                         18.069015502929688, 14.069015502929688])
-    start_ns = np.datetime64("2024-06-15T00:00:00", "ns").astype(np.int64)
-    end_ns = np.datetime64("2024-06-15T00:10:30", "ns").astype(np.int64)
+    ring_lat = np.array([-38.0, -38.0, -34.0, -34.0])
+    ring_lon = np.array([12.5, 13.5, 13.5, 12.5])
+    start_ns = np.datetime64("2024-06-15T00:04:00", "ns").astype(np.int64)
+    end_ns = np.datetime64("2024-06-15T00:06:00", "ns").astype(np.int64)
 
     original_getitem = Array.__getitem__
     reads = []
@@ -669,12 +1137,12 @@ def test_collection_query_real_three_granules_has_zero_exact_polygon_false_negat
 
     monkeypatch.setattr(Array, "__getitem__", tracked_getitem)
     try:
-        result = demo_query.run_collection_query(
+        result = q.run_collection_query(
             root,
             ring_lat,
             ring_lon,
-            start_ns=int(start_ns),
-            end_ns=int(end_ns),
+            start=int(start_ns),
+            end=int(end_ns),
             scheme=cli._scheme(),
             region_level=12,
             pixel_level=13,
@@ -693,18 +1161,6 @@ def test_collection_query_real_three_granules_has_zero_exact_polygon_false_negat
     assert all(selection is not Ellipsis for _, selection in selected_reads)
     assert all(selection != slice(None) for _, selection in selected_reads)
 
-    def point_in_ring(lat, lon):
-        inside = False
-        for (lat_a, lon_a), (lat_b, lon_b) in zip(
-            zip(ring_lat, ring_lon, strict=True),
-            zip(np.roll(ring_lat, -1), np.roll(ring_lon, -1), strict=True),
-        ):
-            if (lon_a > lon) != (lon_b > lon):
-                crossing_lat = lat_a + (lon - lon_a) * (lat_b - lat_a) / (lon_b - lon_a)
-                if lat < crossing_lat:
-                    inside = not inside
-        return inside
-
     expected = set()
     index = root["collection/index"]
     ids = index["granule_id"][:].astype(str)
@@ -718,6 +1174,7 @@ def test_collection_query_real_three_granules_has_zero_exact_polygon_false_negat
         reference_ns = int(group.attrs["reference_time_ns"])
         sst_fill = group[ARR].attrs["_FillValue"]
         dtime_fill = group["sst_dtime"].attrs["_FillValue"]
+        inside = _inside_spherical_convex_polygon(lat, lon, ring_lat, ring_lon)
         for i in range(sst.shape[-2]):
             for j in range(sst.shape[-1]):
                 if not np.isfinite(lat[i, j]) or not np.isfinite(lon[i, j]):
@@ -725,8 +1182,7 @@ def test_collection_query_real_three_granules_has_zero_exact_polygon_false_negat
                 if sst[0, i, j] == sst_fill or dtime[0, i, j] == dtime_fill:
                     continue
                 observation_ns = reference_ns + int(dtime[0, i, j]) * 1_000_000_000
-                if (start_ns <= observation_ns <= end_ns
-                        and point_in_ring(float(lat[i, j]), float(lon[i, j]))):
+                if start_ns <= observation_ns <= end_ns and inside[i, j]:
                     expected.add((str(granule_id), i, j))
 
     observed = {
@@ -738,8 +1194,540 @@ def test_collection_query_real_three_granules_has_zero_exact_polygon_false_negat
             strict=True,
         )
     }
-    assert len(expected - observed) == 0
-    assert result.n_granules_considered == 1
-    assert result.n_granules_selected == 1
-    assert result.n_chunks_total == 4
-    assert result.n_chunks_selected == 2
+    expected_granules = {name for name, _, _ in expected}
+    expected_by_granule = {
+        name: sum(1 for expected_name, _, _ in expected if expected_name == name)
+        for name in expected_granules
+    }
+    assert len(expected_granules) == 2, f"expected observations by granule: {expected_by_granule}"
+    assert expected_granules == set(cli.inputs.DEMO_GRANULE_NAMES[:2])
+    assert not (expected - observed), (
+        f"expected={len(expected)} returned={len(observed)} "
+        f"false_negatives={len(expected - observed)}"
+    )
+    assert result.n_granules_considered == 2
+    assert result.n_granules_selected == 2
+    assert set(result.granule_ids) == expected_granules
+    assert result.n_chunks_total == 8
+    assert 0 < result.n_chunks_selected < result.n_chunks_total
+
+
+def test_collection_plan_selects_eager_chunks_without_reading_source_arrays(built_pruning_collection, stare, monkeypatch):
+    from virtualizarr_dggs import collection
+    from zarr.core.array import Array
+
+    root, _ = built_pruning_collection
+    region_lat = np.array([29.9, 29.9, 30.3, 30.3])
+    region_lon = np.array([-120.1, -119.8, -119.8, -120.1])
+    window = {"start": "2024-06-15T00:00:00", "end": "2024-06-15T00:00:10"}
+    original_getitem = Array.__getitem__
+    reads = []
+
+    def tracked_getitem(self, selection):
+        reads.append(str(self.path))
+        return original_getitem(self, selection)
+
+    monkeypatch.setattr(Array, "__getitem__", tracked_getitem)
+    plan = collection._plan_collection_query(
+        root, region_lat, region_lon, **window, scheme=stare, region_level=12, array=ARR,
+    )
+    monkeypatch.undo()
+    source_names = {"lat", "lon", "sst_dtime", ARR, "quality_level"}
+    assert not [path for path in reads
+                if path.startswith("granules/") and path.rsplit("/", 1)[-1] in source_names]
+    assert any("dggs_chunk_covers" in path for path in reads)
+
+    eager = q.run_collection_query(
+        root, region_lat, region_lon, **window, scheme=stare, region_level=12, pixel_level=13,
+    )
+    assert len(plan.chunks) == 2
+    for chunk in plan.chunks:
+        mask = eager.chunk_masks[chunk.granule_id].ravel()
+        assert mask[chunk.chunk_index]
+        assert chunk.spatial_slice == (slice(*[chunk.chunk_index // 2 * 20, chunk.chunk_index // 2 * 20 + 20]),
+                                        slice(chunk.chunk_index % 2 * 15, chunk.chunk_index % 2 * 15 + 15))
+        assert chunk.full_slice == (slice(0, 1), *chunk.spatial_slice)
+        assert chunk.size == 300
+    assert {c.granule_id: [x.chunk_index for x in plan.chunks if x.granule_id == c.granule_id]
+            for c in plan.chunks} == {
+        name: np.flatnonzero(mask.ravel()).tolist() for name, mask in eager.chunk_masks.items() if mask.any()
+    }
+
+
+def test_read_query_chunk_provenance_is_broadcast_not_allocated_per_sample(built_pruning_collection, stare):
+    from virtualizarr_dggs import collection
+
+    root, _ = built_pruning_collection
+    plan = collection._plan_collection_query(
+        root, np.array([29.9, 29.9, 30.3, 30.3]), np.array([-120.1, -119.8, -119.8, -120.1]),
+        start="2024-06-15T00:00:00", end="2024-06-15T00:00:10", scheme=stare, region_level=12, array=ARR,
+    )
+    chunk = plan.chunks[-1]
+    data = collection._read_query_chunk(root, plan, chunk, scheme=stare, pixel_level=13)
+    rows, cols = data.lat.shape
+    assert data.granule_id.strides == (0, 0)
+    assert data.source_i.strides[1] == 0 and data.source_j.strides[0] == 0
+    assert (data.granule_id == chunk.granule_id).all()
+    r0, c0 = chunk.spatial_slice[0].start, chunk.spatial_slice[1].start
+    np.testing.assert_array_equal(data.source_i[:, 0], np.arange(rows) + r0)
+    np.testing.assert_array_equal(data.source_j[0], np.arange(cols) + c0)
+    assert data.source_i.dtype == data.source_j.dtype == np.int64
+
+
+def test_lazy_xarray_subset_matches_eager_collection(built_pruning_collection, stare):
+    from virtualizarr_dggs.xarray import open_collection
+
+    root, _ = built_pruning_collection
+    lat = np.array([29.9, 29.9, 30.3, 30.3])
+    lon = np.array([-120.1, -119.8, -119.8, -120.1])
+    kwargs = dict(start="2024-06-15T00:00:00", end="2024-06-15T00:00:10",
+                  region_level=12, pixel_level=13)
+    eager = q.run_collection_query(root, lat, lon, scheme=stare, **kwargs)
+    actual = open_collection(root, scheme=stare).subset(lat, lon, **kwargs)
+    assert hasattr(actual["sea_surface_temperature"].data, "__dask_graph__")
+    computed = actual.compute()
+    keep = computed["matches"].values
+    np.testing.assert_array_equal(computed["producer_granule_id"].values[keep],
+                                  eager.producer_granule_id)
+    np.testing.assert_array_equal(computed["source_i"].values[keep], eager.source_i)
+    np.testing.assert_array_equal(computed["source_j"].values[keep], eager.source_j)
+    np.testing.assert_allclose(computed[ARR].values[keep], eager.sea_surface_temperature)
+    np.testing.assert_allclose(computed["lat"].values[keep], eager.lat)
+    np.testing.assert_allclose(computed["lon"].values[keep], eager.lon)
+    np.testing.assert_array_equal(computed["observation_time"].values[keep],
+                                  eager.observation_time_ns.astype("datetime64[ns]"))
+    assert np.isnan(computed[ARR].values[~keep]).all()
+
+
+def test_lazy_xarray_dataset_layout_and_compact_provenance(built_pruning_collection, stare):
+    from virtualizarr_dggs.xarray import open_collection
+
+    root, _ = built_pruning_collection
+    lat = np.array([29.9, 29.9, 30.3, 30.3])
+    lon = np.array([-120.1, -119.8, -119.8, -120.1])
+    actual = open_collection(root, scheme=stare).subset(
+        lat, lon, start="2024-06-15T00:00:00", end="2024-06-15T00:00:10", region_level=12, pixel_level=13,
+    )
+    assert actual.sizes == {"observation": 600}
+    assert set(actual.data_vars) == {"matches", ARR}
+    assert set(actual.coords) == {"producer_granule_id", "source_i", "source_j", "lat", "lon",
+                                  "observation_time"}
+    assert actual["matches"].dtype == np.bool_
+    # fixed-width Unicode would cost a full string copy per sample
+    assert actual["producer_granule_id"].dtype == object
+    assert set(actual["producer_granule_id"].compute().values) == {"near"}
+
+
+def test_lazy_xarray_subset_reads_no_source_chunks_and_compute_reads_only_selected(
+        built_pruning_collection, stare, monkeypatch):
+    from zarr.core.array import Array
+    from virtualizarr_dggs.xarray import open_collection
+
+    root, _ = built_pruning_collection
+    original = Array.__getitem__
+    reads = []
+
+    def tracked(self, selection):
+        reads.append((str(self.path), selection))
+        return original(self, selection)
+
+    monkeypatch.setattr(Array, "__getitem__", tracked)
+    source = {"lat", "lon", "sst_dtime", ARR, "quality_level"}
+
+    def source_reads():
+        return [(p, s) for p, s in reads if p.startswith("granules/") and p.rsplit("/", 1)[-1] in source]
+
+    lat = np.array([29.9, 29.9, 30.3, 30.3])
+    lon = np.array([-120.1, -119.8, -119.8, -120.1])
+    actual = open_collection(root, scheme=stare).subset(
+        lat, lon, start="2024-06-15T00:00:00", end="2024-06-15T00:00:10", region_level=12, pixel_level=13,
+    )
+    assert source_reads() == []
+    actual.compute()
+    got = source_reads()
+    assert {p.split("/")[1] for p, _ in got} == {"near"}
+    # the two selected chunks (first column block of `near`) read lat, lon, sst and dtime once each;
+    # the column block holding later observations is never read
+    assert len(got) == 2 * 4
+    assert all(s[-1].start == 0 for p, s in got)
+
+
+def _write_edge_granule(root, name, shape, chunks, *, seed, stare, quality=False):
+    rng = np.random.default_rng(seed)
+    nj, ni = shape
+    lat = np.broadcast_to(np.linspace(30.0, 30.02, nj)[:, None], shape).astype(np.float32)
+    lon = np.broadcast_to(np.linspace(-120.0, -119.97, ni)[None, :], shape).astype(np.float32)
+    sst = rng.integers(280, 300, size=shape).astype(np.int16)
+    sst[rng.random(shape) < 0.15] = -32768
+    dtime = rng.integers(0, 4, size=shape).astype(np.int16)
+    dtime[rng.random(shape) < 0.15] = -32768
+    reference_ns = int(np.datetime64("2024-06-15T00:00:00", "ns").astype(np.int64))
+    group = root.create_group(f"granules/{name}")
+    group.create_array("lat", data=lat, chunks=chunks)
+    group.create_array("lon", data=lon, chunks=chunks)
+    sst_array = group.create_array(ARR, data=sst.reshape(1, *shape), chunks=(1, *chunks))
+    dtime_array = group.create_array("sst_dtime", data=dtime.reshape(1, *shape), chunks=(1, *chunks))
+    dtime_array.attrs["units"] = "seconds"
+    dtime_array.attrs["_FillValue"] = -32768
+    sst_array.attrs.update({"_FillValue": -32768, "scale_factor": 0.5, "add_offset": 2.0,
+                            "valid_range": [282, 297]})
+    group.attrs["reference_time_ns"] = reference_ns
+    quality_values = None
+    if quality:
+        quality_values = rng.integers(0, 6, size=shape).astype(np.int8)
+        group.create_array("quality_level", data=quality_values.reshape(1, *shape), chunks=(1, *chunks))
+    covers, _ = demo_store.add_covers(group, scheme=stare, level=11, dilation_level=13,
+                                      arrays=(ARR, "sst_dtime"))
+    bounds = np.empty((covers.meta.n_chunks(), 2), dtype=np.int64)
+    for k in range(covers.meta.n_chunks()):
+        raw = np.asarray(dtime_array[covers.meta.full_chunk_slice(k)])
+        valid = raw != -32768
+        bounds[k] = (reference_ns + int(raw[valid].min()) * 1_000_000_000,
+                     reference_ns + int(raw[valid].max()) * 1_000_000_000) if valid.any() else (
+            np.iinfo(np.int64).max, np.iinfo(np.int64).min)
+    group["dggs_chunk_covers/g0"].create_array("time_bounds_ns", data=bounds, chunks=bounds.shape)
+    return lat, lon, sst, dtime, quality_values, reference_ns
+
+
+def _edge_collection(tmp_path, stare, specs, *, quality=False):
+    root = zarr.group(store=tmp_path / "edge.zarr", overwrite=True)
+    data = {}
+    for seed, (name, shape, chunks) in enumerate(specs):
+        data[name] = _write_edge_granule(root, name, shape, chunks, seed=seed, stare=stare, quality=quality)
+    names = tuple(data)
+    reference_ns = data[names[0]][-1]
+    index = root.create_group("collection").create_group("index")
+    index.attrs["version"] = "2"
+    index.attrs["spatial_summary"] = {"scheme": "stare", "position_encoding": "sid_span_v1"}
+    index.create_array("granule_id", data=np.asarray(names, dtype=str), chunks=(len(names),))
+    index.create_array("group_path", data=np.asarray([f"granules/{n}" for n in names], dtype=str),
+                       chunks=(len(names),))
+    index.create_array("granule_observation_time_bounds_ns",
+                       data=np.tile(np.array([reference_ns, reference_ns + 3_000_000_000]), (len(names), 1)),
+                       chunks=(len(names), 2))
+    _write_index_spans(root, index, names)
+    return root, data
+
+
+EDGE_REGION = (np.array([29.99, 29.99, 30.03, 30.03]), np.array([-120.02, -119.95, -119.95, -120.02]))
+EDGE_SPECS = (("a", (5, 7), (3, 4)), ("b", (4, 3), (4, 2)))
+EDGE_WINDOW = dict(start="2024-06-15T00:00:00", end="2024-06-15T00:00:02", region_level=11, pixel_level=13)
+
+
+@pytest.mark.parametrize("options", [
+    {},
+    {"decode": True},
+    {"decode": True, "filter_valid_range": True},
+    {"decode": True, "filter_valid_range": True, "quality_filter": np.array([1, 3])},
+    {"quality_filter": lambda values: values >= 2},
+    {"quality_filter": lambda values: values < 0},
+])
+def test_lazy_xarray_edge_chunks_and_filters_match_eager_and_independent_oracle(tmp_path, stare, options):
+    from virtualizarr_dggs.xarray import open_collection
+
+    root, data = _edge_collection(tmp_path, stare, EDGE_SPECS, quality=True)
+    lat, lon = EDGE_REGION
+    eager = q.run_collection_query(root, lat, lon, scheme=stare, **EDGE_WINDOW, **options)
+    computed = open_collection(root, scheme=stare).subset(lat, lon, **EDGE_WINDOW, **options).compute()
+    keep = computed["matches"].values
+    assert keep.sum() == eager.n_observations
+    never = callable(options.get("quality_filter")) and not options["quality_filter"](np.arange(6)).any()
+    assert keep.any() != never
+    np.testing.assert_array_equal(computed["producer_granule_id"].values[keep], eager.producer_granule_id)
+    np.testing.assert_array_equal(computed["source_i"].values[keep], eager.source_i)
+    np.testing.assert_array_equal(computed["source_j"].values[keep], eager.source_j)
+    np.testing.assert_allclose(computed[ARR].values[keep], eager.sea_surface_temperature)
+    np.testing.assert_array_equal(computed["quality_level"].values[keep], eager.quality_level)
+    assert np.isnan(computed[ARR].values[~keep]).all()
+    assert np.isnan(computed["quality_level"].values[~keep]).all()
+
+    # size is the sum of the selected chunks' clipped extents (3x4 chunks of a 5x7 grid have edges 2 and 3)
+    expected_size = 0
+    for name, mask in eager.chunk_masks.items():
+        shape = dict((n, s) for n, s, _ in EDGE_SPECS)[name]
+        chunks = dict((n, c) for n, _, c in EDGE_SPECS)[name]
+        for k in np.flatnonzero(mask.ravel()):
+            r, c = divmod(int(k), mask.shape[-1])
+            expected_size += (min(shape[0], (r + 1) * chunks[0]) - r * chunks[0]) * (
+                min(shape[1], (c + 1) * chunks[1]) - c * chunks[1])
+    assert computed.sizes["observation"] == expected_size
+    assert any(m.any() for m in eager.chunk_masks.values())
+
+    start = np.datetime64(EDGE_WINDOW["start"], "ns").astype(np.int64)
+    end = np.datetime64(EDGE_WINDOW["end"], "ns").astype(np.int64)
+    matched_times = computed["observation_time"].values[keep].astype(np.int64)
+    assert ((matched_times >= start) & (matched_times <= end)).all()
+    found = set(zip(computed["producer_granule_id"].values[keep].tolist(),
+                    computed["source_i"].values[keep].tolist(), computed["source_j"].values[keep].tolist()))
+    for name, (glat, glon, sst, dtime, quality, reference_ns) in data.items():
+        for i, j in np.ndindex(sst.shape):
+            if sst[i, j] == -32768 or dtime[i, j] == -32768:
+                continue
+            if options.get("filter_valid_range") and not 282 <= sst[i, j] <= 297:
+                continue
+            if "quality_filter" in options:
+                if not np.asarray(options["quality_filter"](quality[i, j:j + 1])).all() if callable(
+                        options["quality_filter"]) else quality[i, j] not in options["quality_filter"]:
+                    continue
+            when = reference_ns + int(dtime[i, j]) * 1_000_000_000
+            if start <= when <= end and _inside_spherical_convex_polygon(
+                    float(glat[i, j]), float(glon[i, j]), lat, lon):
+                assert (name, i, j) in found
+
+
+def test_lazy_xarray_decoded_values_and_invalid_times_are_masked_not_dropped(tmp_path, stare):
+    from virtualizarr_dggs.xarray import open_collection
+
+    root, data = _edge_collection(tmp_path, stare, EDGE_SPECS[:1])
+    glat, glon, sst, dtime, _, reference_ns = data["a"]
+    lat, lon = EDGE_REGION
+    computed = open_collection(root, scheme=stare).subset(lat, lon, **EDGE_WINDOW, decode=True).compute()
+    assert (dtime == -32768).any() and (sst == -32768).any()
+    by_position = {(int(i), int(j)): n for n, (i, j) in enumerate(zip(computed["source_i"].values,
+                                                                       computed["source_j"].values))}
+    for (i, j), n in by_position.items():
+        assert np.isnat(computed["observation_time"].values[n]) == (dtime[i, j] == -32768)
+        if computed["matches"].values[n]:
+            assert computed[ARR].values[n] == sst[i, j] * 0.5 + 2.0
+        else:
+            assert np.isnan(computed[ARR].values[n])
+    invalid = [n for (i, j), n in by_position.items() if sst[i, j] == -32768]
+    assert invalid and not computed["matches"].values[invalid].any()
+
+
+@pytest.mark.parametrize("window", [
+    dict(start="2030-01-01T00:00:00", end="2030-01-01T00:00:10"),
+    dict(start="2024-06-15T00:00:00", end="2024-06-15T00:00:10", far=True),
+])
+def test_lazy_xarray_empty_selection_is_a_typed_zero_length_dataset(built_pruning_collection, stare, window):
+    from virtualizarr_dggs.xarray import open_collection
+
+    root, _ = built_pruning_collection
+    window = dict(window)
+    lat = np.array([29.9, 29.9, 30.3, 30.3])
+    lon = np.array([-120.1, -119.8, -119.8, -120.1])
+    if window.pop("far", False):
+        lat, lon = lat - 60.0, lon + 100.0
+    computed = open_collection(root, scheme=stare).subset(
+        lat, lon, **window, region_level=12, pixel_level=13).compute()
+    assert computed.sizes == {"observation": 0}
+    assert set(computed.data_vars) == {"matches", ARR}
+    assert set(computed.coords) == {"producer_granule_id", "source_i", "source_j", "lat", "lon",
+                                    "observation_time"}
+    assert computed["matches"].dtype == np.bool_ and computed[ARR].dtype == np.float64
+    assert computed["observation_time"].dtype == np.dtype("datetime64[ns]")
+    assert computed["source_i"].dtype == np.int64
+
+
+def test_lazy_xarray_selected_chunks_without_hits_are_all_masked(tmp_path, stare):
+    from virtualizarr_dggs.xarray import open_collection
+
+    root, _ = _edge_collection(tmp_path, stare, EDGE_SPECS, quality=True)
+    lat, lon = EDGE_REGION
+    computed = open_collection(root, scheme=stare).subset(
+        lat, lon, **EDGE_WINDOW, quality_filter=lambda values: values < 0).compute()
+    assert computed.sizes["observation"] > 0
+    assert not computed["matches"].values.any()
+    assert np.isnan(computed[ARR].values).all() and np.isnan(computed["quality_level"].values).all()
+    assert np.isfinite(computed["lat"].values).any()
+
+
+def test_lazy_xarray_quality_metadata_errors_are_raised_when_planning(built_pruning_collection, tmp_path, stare):
+    from virtualizarr_dggs.xarray import open_collection
+
+    root, _ = built_pruning_collection
+    lat = np.array([29.9, 29.9, 30.3, 30.3])
+    lon = np.array([-120.1, -119.8, -119.8, -120.1])
+    handle = open_collection(root, scheme=stare)
+    with pytest.raises(ConventionError, match="quality"):
+        handle.subset(lat, lon, start="2024-06-15T00:00:00", end="2024-06-15T00:00:10",
+                      region_level=12, pixel_level=13, quality_filter=np.array([3]))
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    writable = zarr.open_group(repo.writable_session("main").store, mode="r+")
+    writable["granules/near"].create_array(
+        "quality_level", data=np.full((1, 40, 30), 3, dtype=np.int16), chunks=(1, 20, 15))
+    with pytest.raises(ConventionError, match="inconsistent quality"):
+        open_collection(writable, scheme=stare).subset(
+            lat, lon, start="2024-06-15T00:00:00", end="2024-06-15T00:10:10",
+            region_level=12, pixel_level=13)
+
+
+def test_lazy_xarray_source_read_errors_propagate_from_compute(built_pruning_collection, stare, monkeypatch):
+    from zarr.core.array import Array
+    from virtualizarr_dggs.xarray import open_collection
+
+    root, _ = built_pruning_collection
+    original = Array.__getitem__
+
+    def failing(self, selection):
+        if str(self.path).endswith("/" + ARR):
+            raise OSError("source chunk unavailable")
+        return original(self, selection)
+
+    monkeypatch.setattr(Array, "__getitem__", failing)
+    lat = np.array([29.9, 29.9, 30.3, 30.3])
+    lon = np.array([-120.1, -119.8, -119.8, -120.1])
+    actual = open_collection(root, scheme=stare).subset(
+        lat, lon, start="2024-06-15T00:00:00", end="2024-06-15T00:00:10", region_level=12, pixel_level=13)
+    with pytest.raises(OSError, match="source chunk unavailable"):
+        actual.compute()
+
+
+def test_core_package_and_query_import_without_xarray_or_dask(tmp_path):
+    script = """
+import sys
+class Block:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in {"xarray", "dask"}:
+            raise ImportError(f"blocked {name}")
+sys.meta_path.insert(0, Block())
+import virtualizarr_dggs
+import virtualizarr_dggs.query
+import virtualizarr_dggs.collection
+assert not any(m.split(".")[0] in {"xarray", "dask"} for m in sys.modules)
+assert "virtualizarr_dggs.xarray" not in sys.modules
+"""
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+def _add_quality(tmp_path, **by_granule):
+    repo = demo_store.open_repo(tmp_path / "built-collection")
+    root = zarr.open_group(repo.writable_session("main").store, mode="r+")
+    for granule, values in by_granule.items():
+        root[f"granules/{granule}"].create_array("quality_level", data=values.reshape(1, 40, 30),
+                                                 chunks=(1, 20, 15))
+    return root
+
+
+_QUALITY_LAT = np.array([29.9, 29.9, 30.3, 30.3])
+_QUALITY_LON = np.array([-120.1, -119.8, -119.8, -120.1])
+_QUALITY_WINDOW = dict(region_level=12, pixel_level=13)
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.uint64])
+def test_lazy_xarray_wide_integer_quality_is_exact_beyond_float64_precision(
+        built_pruning_collection, tmp_path, stare, dtype):
+    from virtualizarr_dggs.xarray import open_collection
+
+    base = 2**63 + 2**60 + 1 if dtype is np.uint64 else 2**62 + 1
+    values = (np.arange(1200, dtype=np.uint64) + np.uint64(base)).astype(dtype).reshape(40, 30)
+    root = _add_quality(tmp_path, near=values)
+    kwargs = dict(start="2024-06-15T00:00:00", end="2024-06-15T00:00:10", **_QUALITY_WINDOW,
+                  quality_filter=lambda v: (v % 3) == 0)
+    eager = q.run_collection_query(root, _QUALITY_LAT, _QUALITY_LON, scheme=stare, **kwargs)
+    computed = open_collection(root, scheme=stare).subset(_QUALITY_LAT, _QUALITY_LON, **kwargs).compute()
+    keep = computed["matches"].values
+    quality = computed["quality_level"].values
+    assert 0 < keep.sum() == eager.n_observations < keep.size
+    assert eager.quality_level.dtype == dtype
+    assert any(float(v) != int(v) for v in eager.quality_level.tolist())
+    assert quality[keep].tolist() == eager.quality_level.tolist()
+    assert all(isinstance(v, float) and np.isnan(v) for v in quality[~keep])
+
+
+def test_lazy_xarray_mixed_wide_integer_and_float_quality_keeps_each_granules_values(
+        built_pruning_collection, tmp_path, stare):
+    from virtualizarr_dggs.xarray import open_collection
+
+    wide = (np.arange(1200, dtype=np.int64) + 2**62 + 1).reshape(40, 30)
+    narrow = (np.arange(1200, dtype=np.float32) * 0.5).reshape(40, 30)
+    root = _add_quality(tmp_path, near=wide, late=narrow)
+    kwargs = dict(start="2024-06-15T00:00:00", end="2024-06-15T00:10:10", **_QUALITY_WINDOW,
+                  quality_filter=lambda v: (v % 2) == 1)
+    computed = open_collection(root, scheme=stare).subset(_QUALITY_LAT, _QUALITY_LON, **kwargs).compute()
+    keep = computed["matches"].values
+    source = {"near": wide, "late": narrow}
+    ids = computed["producer_granule_id"].values
+    assert {"near", "late"} <= set(ids[keep])
+    assert 0 < keep.sum() < keep.size
+    quality = computed["quality_level"].values
+    for n in np.flatnonzero(keep):
+        got = quality[n]
+        want = source[ids[n]][computed["source_i"].values[n], computed["source_j"].values[n]]
+        assert got == want and type(got) is type(want.item())
+    assert all(isinstance(v, float) and np.isnan(v) for v in quality[~keep])
+    assert any(int(v) != float(v) for v in quality[keep] if isinstance(v, int))
+
+
+@pytest.mark.parametrize("dtype", [np.int8, np.uint16, np.int32, np.float16, np.float32])
+def test_lazy_xarray_float64_exact_quality_dtypes_stay_compact_float64(
+        built_pruning_collection, tmp_path, stare, dtype):
+    from virtualizarr_dggs.xarray import open_collection
+
+    values = (np.arange(1200) % 100).astype(dtype).reshape(40, 30)
+    root = _add_quality(tmp_path, near=values)
+    kwargs = dict(start="2024-06-15T00:00:00", end="2024-06-15T00:00:10", **_QUALITY_WINDOW,
+                  quality_filter=lambda v: v >= 50)
+    eager = q.run_collection_query(root, _QUALITY_LAT, _QUALITY_LON, scheme=stare, **kwargs)
+    computed = open_collection(root, scheme=stare).subset(_QUALITY_LAT, _QUALITY_LON, **kwargs).compute()
+    keep = computed["matches"].values
+    assert computed["quality_level"].dtype == np.float64
+    assert keep.sum() > 0
+    np.testing.assert_array_equal(computed["quality_level"].values[keep], eager.quality_level)
+    assert np.isnan(computed["quality_level"].values[~keep]).all()
+
+
+def _write_quality_arrays(tmp_path, values_by_granule):
+    root = zarr.open_group(demo_store.open_repo(tmp_path / "built-collection").writable_session("main").store,
+                           mode="r+")
+    for name, values in values_by_granule.items():
+        root[f"granules/{name}"].create_array("quality_level", data=values, chunks=(1, 20, 15))
+    return root
+
+
+MIXED_QUERY = dict(start="2024-06-15T00:00:00", end="2024-06-15T00:10:10", region_level=12, pixel_level=13)
+MIXED_REGION = (np.array([29.9, 29.9, 30.3, 30.3]), np.array([-120.1, -119.8, -119.8, -120.1]))
+
+
+def test_eager_and_lazy_quality_keep_int64_beyond_float64_precision(built_pruning_collection, tmp_path, stare):
+    from virtualizarr_dggs.xarray import open_collection
+
+    big = 2**53 + 1
+    sources = {
+        "near": np.full((1, 40, 30), big, dtype=np.int64),
+        "late": np.full((1, 40, 30), 1.5, dtype=np.float32),
+    }
+    root = _write_quality_arrays(tmp_path, sources)
+    lat, lon = MIXED_REGION
+    eager = q.run_collection_query(root, lat, lon, scheme=stare, **MIXED_QUERY)
+    computed = open_collection(root, scheme=stare).subset(lat, lon, **MIXED_QUERY).compute()
+    keep = computed["matches"].values
+    assert set(eager.producer_granule_id) == {"near", "late"}
+    oracle = [sources[g][0, i, j].item()
+              for g, i, j in zip(eager.producer_granule_id, eager.source_i, eager.source_j)]
+    assert eager.quality_level.dtype == object
+    assert list(eager.quality_level) == oracle
+    assert big in oracle and 1.5 in oracle
+    np.testing.assert_array_equal(computed["producer_granule_id"].values[keep], eager.producer_granule_id)
+    np.testing.assert_array_equal(computed["source_i"].values[keep], eager.source_i)
+    np.testing.assert_array_equal(computed["source_j"].values[keep], eager.source_j)
+    assert list(computed["quality_level"].values[keep]) == oracle
+
+
+@pytest.mark.parametrize(("near", "late", "expected"), [
+    (np.int8, np.int16, np.int16),
+    (np.int32, np.float32, np.float64),
+    (np.int16, np.float32, np.float32),
+    (np.int16, np.int16, np.int16),
+    (np.int64, np.int64, np.int64),
+])
+def test_eager_quality_keeps_dtype_when_promotion_is_exact(built_pruning_collection, tmp_path, stare,
+                                                           near, late, expected):
+    root = _write_quality_arrays(tmp_path, {"near": np.full((1, 40, 30), 3, dtype=near),
+                                   "late": np.full((1, 40, 30), 2, dtype=late)})
+    lat, lon = MIXED_REGION
+    eager = q.run_collection_query(root, lat, lon, scheme=stare, **MIXED_QUERY)
+    assert set(eager.producer_granule_id) == {"near", "late"}
+    assert eager.quality_level.dtype == np.dtype(expected)
+    assert set(eager.quality_level.tolist()) == {2, 3}
+
+
+def test_eager_quality_is_empty_and_typed_when_no_observation_is_selected(built_pruning_collection, tmp_path,
+                                                                          stare):
+    root = _write_quality_arrays(tmp_path, {n: np.full((1, 40, 30), 3, dtype=np.int16) for n in ("near", "far", "late")})
+    lat, lon = MIXED_REGION
+    eager = q.run_collection_query(root, lat, lon, scheme=stare, **MIXED_QUERY, quality_filter=np.array([9]))
+    assert eager.quality_level.shape == (0,)
+    absent = q.run_collection_query(built_pruning_collection[0], lat, lon, scheme=stare, **MIXED_QUERY)
+    assert absent.quality_level is None

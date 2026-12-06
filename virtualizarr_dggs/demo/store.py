@@ -4,23 +4,88 @@ from __future__ import annotations
 
 import time
 import re
+import os
+import tempfile
+import ctypes
+import hashlib
+import inspect
+import json
+import sys
+from contextlib import contextmanager
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
 
 import icechunk
 import numpy as np
 import zarr
 
-from ..convention import POSITION_ENCODINGS, ConventionError
+from ..convention import POSITION_ENCODINGS, TIME_WITHOUT_OBSERVATIONS, ConventionError
 from ..covers import ChunkCovers
 from ..query import fetched_bytes, read_geolocation
 from ..schemes import Scheme
+from .._time import validate_unpacked_time_offsets
 from .inputs import GranuleRef, open_virtual
 
 PODAAC_HTTPS = "https://archive.podaac.earthdata.nasa.gov/"
 DEFAULT_COVER_GROUP = "dggs_chunk_covers/g0"
-_TIME_WITHOUT_OBSERVATIONS = (np.iinfo(np.int64).max, np.iinfo(np.int64).min)
+_TIME_WITHOUT_OBSERVATIONS = TIME_WITHOUT_OBSERVATIONS
+_CHECKPOINT_ATTR = "_vdggs_build_checkpoint"
+
+
+def _publish_checkpoint(source: Path, destination: Path) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    try:
+        rename = libc.renameat2
+    except AttributeError as e:
+        raise RuntimeError("restartable publication requires renameat2 support") from e
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(destination))
+
+
+@contextmanager
+def _checkpoint_lock(path: Path):
+    import fcntl
+
+    lock_path = path.with_name(path.name + ".lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise RuntimeError(f"checkpoint {path} is already in use") from e
+        yield
+
+
+def _checkpoint_identity(granules, scheme, level, dilation_level):
+    package = Path(__file__).resolve().parent.parent
+    files = [
+        Path(__file__).resolve(), package / "build.py", package / "hull.py",
+        package / "spans.py", package / "covers.py", package / "convention.py",
+        package / "query.py", package / "_time.py", package / "demo" / "inputs.py",
+        Path(inspect.getfile(type(scheme))).resolve(),
+    ]
+    code = hashlib.sha256()
+    for path in files:
+        code.update(path.read_bytes())
+    installed = {dist.metadata["Name"].lower(): dist.version for dist in metadata.distributions()}
+    versions = {name: installed.get(name) for name in
+                ("numpy", "zarr", "icechunk", "virtualizarr", "earthaccess", "ruststare", "xarray")}
+    identity = {
+        "version": 1,
+        "inputs": [(r.short_name, r.name, r.https_url, r.s3_url, r.size) for r in granules],
+        "scheme": scheme.name,
+        "level": int(level),
+        "dilation_level": int(dilation_level),
+        "code": code.hexdigest(),
+        "python": list(sys.version_info[:3]),
+        "dependencies": versions,
+    }
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
 def _storage(path: str | Path) -> icechunk.Storage:
@@ -113,6 +178,7 @@ def _validate_collection_dataset(ref: GranuleRef, vds) -> int:
     spatial_shape = tuple(sst.shape[-2:])
 
     dtime = vds["sst_dtime"]
+    validate_unpacked_time_offsets(dtime.attrs, getattr(dtime, "encoding", None))
     if dtime.dims != sst.dims or tuple(dtime.shape) != tuple(sst.shape):
         raise ConventionError(
             f"granule {ref.name!r} sst_dtime dims/shape {dtime.dims}/{dtime.shape} "
@@ -211,6 +277,9 @@ def build_collection_store(
     scheme: Scheme | None = None,
     level: int = 10,
     dilation_level: int = 13,
+    checkpoint_path: str | Path | None = None,
+    checkpoint_every: int = 10,
+    progress: Callable[[int, int, int, str | None], None] | None = None,
 ) -> CollectionBuildReport:
     """Write granules, per-chunk covers, and collection summaries in one Icechunk commit."""
     granules = tuple(granules)
@@ -229,56 +298,156 @@ def build_collection_store(
     for ref in granules:
         _validate_granule_id(ref)
 
-    prepared = []
-    for ref in granules:
-        dataset = open_fn(ref)
-        reference_time_ns = _validate_collection_dataset(ref, dataset)
-        prepared.append((ref, dataset, reference_time_ns))
+    path = Path(path)
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(f"collection destination already exists: {path}")
+    if checkpoint_path is not None:
+        checkpoint = Path(checkpoint_path)
+        if checkpoint.is_symlink():
+            raise ValueError(f"checkpoint must not be a symlink: {checkpoint}")
+        if checkpoint.resolve() == path.resolve() or checkpoint.resolve() in path.resolve().parents:
+            raise ValueError("checkpoint and destination must be separate paths")
+        if path.resolve() in checkpoint.resolve().parents:
+            raise ValueError("checkpoint and destination must be separate paths")
+        if not isinstance(checkpoint_every, int) or isinstance(checkpoint_every, bool) or checkpoint_every < 1:
+            raise ValueError("checkpoint_every must be a positive integer")
+        with _checkpoint_lock(checkpoint):
+            if path.exists() or path.is_symlink():
+                raise FileExistsError(f"collection destination already exists: {path}")
+            report = _build_collection_unpublished(
+                checkpoint, granules, ids, open_fn=open_fn, token=token, scheme=scheme,
+                level=level, dilation_level=dilation_level,
+                checkpoint_identity=_checkpoint_identity(granules, scheme, level, dilation_level),
+                checkpoint_every=checkpoint_every, progress=progress,
+            )
+            _publish_checkpoint(checkpoint, path)
+            return report
+    with tempfile.TemporaryDirectory(prefix=".vdggs-build-", dir=path.parent) as temp:
+        staged = Path(temp) / "repo"
+        report = _build_collection_unpublished(
+            staged, granules, ids, open_fn=open_fn, token=token, scheme=scheme,
+            level=level, dilation_level=dilation_level,
+        )
+        path.mkdir()
+        try:
+            os.replace(staged, path)
+        except BaseException:
+            path.rmdir()
+            raise
+    return report
 
-    create_repo(path)
-    repo = open_repo(path, token=token)
-    session = repo.writable_session("main")
-    group_paths = tuple(f"granules/{ref.name}" for ref, _, _ in prepared)
+
+def _build_collection_unpublished(path, granules, ids, *, open_fn, token, scheme, level, dilation_level,
+                                  checkpoint_identity=None, checkpoint_every=10, progress=None):
+    session = None
+    group_paths = tuple(f"granules/{ref.name}" for ref in granules)
     granule_spans = []
     granule_time_bounds = []
-    for (ref, dataset, reference_time_ns), group_path in zip(prepared, group_paths):
-        write_virtual(dataset, session, group=group_path)
-        root = zarr.open_group(session.store, mode="r+")
-        group = root[group_path]
-        group.attrs.update(
-            {
-                "producer_granule_id": ref.name,
-                "source_url": ref.https_url,
-                "reference_time_ns": reference_time_ns,
-            }
-        )
-        covers, _ = add_covers(
-            group,
-            scheme=scheme,
-            level=level,
-            dilation_level=dilation_level,
-            arrays=("sea_surface_temperature", "sst_dtime"),
-        )
-        chunk_time_bounds = _chunk_time_bounds_ns(group, covers, reference_time_ns)
-        _write_chunk_time_bounds(group, chunk_time_bounds)
-        valid_chunks = chunk_time_bounds[:, 0] <= chunk_time_bounds[:, 1]
-        if valid_chunks.any():
-            granule_time_bounds.append(
-                np.asarray(
-                    [chunk_time_bounds[valid_chunks, 0].min(), chunk_time_bounds[valid_chunks, 1].max()],
-                    dtype=np.int64,
+    reference_times = []
+    completed = 0
+    checkpoint_complete = False
+    if checkpoint_identity is not None:
+        if path.exists():
+            repo = open_repo(path, token=token)
+            session = repo.writable_session("main")
+            root = zarr.open_group(session.store, mode="r+")
+            state = root.attrs.get(_CHECKPOINT_ATTR)
+            if not isinstance(state, dict) or state.get("identity") != checkpoint_identity:
+                raise ConventionError("checkpoint does not match the requested inputs or build configuration")
+            completed = state.get("completed")
+            if not isinstance(completed, int) or isinstance(completed, bool) or not 0 <= completed <= len(ids):
+                raise ConventionError("checkpoint has an invalid completed granule count")
+            checkpoint_complete = state.get("complete")
+            if not isinstance(checkpoint_complete, bool) or (checkpoint_complete and completed != len(ids)):
+                raise ConventionError("checkpoint has an invalid completion state")
+            for ref, group_path in zip(granules[:completed], group_paths[:completed]):
+                group = root[group_path]
+                if group.attrs.get("producer_granule_id") != ref.name or group.attrs.get("source_url") != ref.https_url:
+                    raise ConventionError("checkpoint granule metadata does not match its inputs")
+                reference_time_ns = group.attrs.get("reference_time_ns")
+                if not isinstance(reference_time_ns, int) or isinstance(reference_time_ns, bool):
+                    raise ConventionError("checkpoint has invalid reference time")
+                covers = ChunkCovers.open(group, "sea_surface_temperature")
+                bounds = np.asarray(group[f"{DEFAULT_COVER_GROUP}/time_bounds_ns"][:])
+                valid = bounds[:, 0] <= bounds[:, 1]
+                granule_time_bounds.append(
+                    np.asarray([bounds[valid, 0].min(), bounds[valid, 1].max()], dtype=np.int64)
+                    if valid.any() else np.asarray(_TIME_WITHOUT_OBSERVATIONS, dtype=np.int64)
                 )
-            )
+                granule_spans.append(covers.extent)
+                reference_times.append(reference_time_ns)
         else:
-            granule_time_bounds.append(np.asarray(_TIME_WITHOUT_OBSERVATIONS, dtype=np.int64))
-        granule_spans.append(covers.extent)
+            create_repo(path)
+            repo = open_repo(path, token=token)
+            session = repo.writable_session("main")
+            root = zarr.group(store=session.store)
+            root.attrs[_CHECKPOINT_ATTR] = {"identity": checkpoint_identity, "completed": 0, "complete": False}
+            session.commit("initialize collection checkpoint")
+            session = repo.writable_session("main")
+        if progress is not None:
+            progress(completed, len(ids), completed, None)
+    for i, (ref, group_path) in enumerate(zip(granules[completed:], group_paths[completed:]), start=completed):
+        dataset = open_fn(ref)
+        try:
+            reference_time_ns = _validate_collection_dataset(ref, dataset)
+            if session is None:
+                create_repo(path)
+                repo = open_repo(path, token=token)
+                session = repo.writable_session("main")
+            write_virtual(dataset, session, group=group_path)
+            root = zarr.open_group(session.store, mode="r+")
+            group = root[group_path]
+            group.attrs.update(
+                {
+                    "producer_granule_id": ref.name,
+                    "source_url": ref.https_url,
+                    "reference_time_ns": reference_time_ns,
+                }
+            )
+            covers, _ = add_covers(
+                group,
+                scheme=scheme,
+                level=level,
+                dilation_level=dilation_level,
+                arrays=("sea_surface_temperature", "sst_dtime"),
+            )
+            chunk_time_bounds = _chunk_time_bounds_ns(group, covers, reference_time_ns)
+            _write_chunk_time_bounds(group, chunk_time_bounds)
+            valid_chunks = chunk_time_bounds[:, 0] <= chunk_time_bounds[:, 1]
+            if valid_chunks.any():
+                granule_time_bounds.append(
+                    np.asarray(
+                        [chunk_time_bounds[valid_chunks, 0].min(), chunk_time_bounds[valid_chunks, 1].max()],
+                        dtype=np.int64,
+                    )
+                )
+            else:
+                granule_time_bounds.append(np.asarray(_TIME_WITHOUT_OBSERVATIONS, dtype=np.int64))
+            granule_spans.append(covers.extent)
+            reference_times.append(reference_time_ns)
+        finally:
+            close = getattr(dataset, "close", None)
+            if close is not None:
+                close()
+        done = i + 1
+        if checkpoint_identity is not None and (done % checkpoint_every == 0 or done == len(ids)):
+            root.attrs[_CHECKPOINT_ATTR] = {"identity": checkpoint_identity, "completed": done, "complete": False}
+            session.commit(f"checkpoint {done}/{len(ids)} granules")
+            completed = done
+            session = repo.writable_session("main")
+        if progress is not None:
+            progress(done, len(ids), completed if checkpoint_identity is not None else 0, ref.name)
 
     root = zarr.open_group(session.store, mode="r+")
+    if checkpoint_complete:
+        return CollectionBuildReport(ids, group_paths, tuple(reference_times))
     index = root.create_group("collection").create_group("index")
     index.attrs["version"] = "2"
     index.attrs["spatial_summary"] = {
         "scheme": scheme.name,
         "position_encoding": POSITION_ENCODINGS[scheme.name],
+        "level": int(level),
+        "dilation_level": int(dilation_level),
     }
     index.attrs["time_summary"] = {
         "units": "nanoseconds since 1970-01-01T00:00:00Z",
@@ -287,7 +456,7 @@ def build_collection_store(
     }
     index.create_array("granule_id", data=np.asarray(ids, dtype=str), chunks=(len(ids),))
     index.create_array("group_path", data=np.asarray(group_paths, dtype=str), chunks=(len(ids),))
-    reference_times_ns = tuple(item[2] for item in prepared)
+    reference_times_ns = tuple(reference_times)
     index.create_array(
         "reference_time_ns", data=np.asarray(reference_times_ns, dtype=np.int64), chunks=(len(ids),)
     )
@@ -303,6 +472,8 @@ def build_collection_store(
     index.create_array("granule_span_count", data=span_counts, chunks=(len(ids),))
     span_chunks = (max(1, min(len(flat_spans), 1 << 16)), 2)
     index.create_array("granule_spans", data=flat_spans, chunks=span_chunks)
+    if checkpoint_identity is not None:
+        root.attrs[_CHECKPOINT_ATTR] = {"identity": checkpoint_identity, "completed": len(ids), "complete": True}
     session.commit(f"virtual collection ({len(ids)} granules)")
     return CollectionBuildReport(ids, group_paths, reference_times_ns)
 

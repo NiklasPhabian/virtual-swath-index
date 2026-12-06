@@ -10,6 +10,7 @@ import numpy as np
 CONVENTION_NAME = "dggs_chunk_cover"
 CONVENTION_VERSION = "0.2"
 POSITION_ENCODINGS = {"stare": "sid_span_v1", "s2": "leaf_range_v1"}
+TIME_WITHOUT_OBSERVATIONS = (np.iinfo(np.int64).max, np.iinfo(np.int64).min)
 ZARR_CONVENTIONS_ENTRY = {
     "name": CONVENTION_NAME,
     "description": "Per-chunk DGGS covers as companion arrays (offsets, ranges, extent, block_offsets, "
@@ -20,6 +21,17 @@ ZARR_CONVENTIONS_ENTRY = {
 
 class ConventionError(ValueError):
     """Metadata does not conform; readers refuse rather than repair."""
+
+
+def validate_chunk_time_bounds(bounds: np.ndarray, n_chunks: int) -> None:
+    """Validate the optional inclusive UTC-nanosecond companion."""
+    if bounds.dtype != np.int64 or bounds.shape != (n_chunks, 2):
+        raise ConventionError("time_bounds_ns must be int64 with shape (n_chunks, 2)")
+    empty = (bounds[:, 0] == TIME_WITHOUT_OBSERVATIONS[0]) & (
+        bounds[:, 1] == TIME_WITHOUT_OBSERVATIONS[1]
+    )
+    if np.any((bounds[:, 0] > bounds[:, 1]) & ~empty):
+        raise ConventionError("time_bounds_ns contains an invalid inverted interval")
 
 
 @dataclass(frozen=True)
