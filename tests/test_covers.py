@@ -81,6 +81,47 @@ def test_write_then_open_round_trips_through_icechunk(tmp_path):
     assert np.array_equal(got.extent, cc.extent)
 
 
+def test_two_granule_covers_round_trip_across_two_commits(tmp_path):
+    repo = _repo(tmp_path)
+    s1 = repo.writable_session("main")
+    root = _root_with_array(s1)
+    cc0 = ChunkCovers.from_chunk_spans(_meta(), _per_chunk())
+    cc0.write(root, "dggs_chunk_covers/g0")
+    s1.commit("first granule")
+
+    s2 = repo.writable_session("main")
+    root = zarr.open_group(s2.store, mode="r+")
+    root.create_array("y", shape=_meta().array_shape, chunks=_meta().chunk_shape, dtype="i2")
+    meta1 = ChunkCoverMeta(
+        scheme="stare",
+        array_shape=_meta().array_shape,
+        chunk_shape=_meta().chunk_shape,
+        geolocation={"lat": "lat", "lon": "lon"},
+        cover={"strategy": "hull", "level": 11, "dilation_level": 14},
+        arrays=("y",),
+    )
+    cc1 = ChunkCovers.from_chunk_spans(meta1, _per_chunk())
+    cc1.write(root, "dggs_chunk_covers/g1")
+    s2.commit("second granule")
+
+    ro = zarr.open_group(repo.readonly_session("main").store, mode="r")
+    got0 = ChunkCovers.open(ro, "x")
+    got1 = ChunkCovers.open(ro, "y")
+    assert np.array_equal(got0.ranges, cc0.ranges)
+    assert np.array_equal(got1.ranges, cc1.ranges)
+    assert got0.meta == cc0.meta
+    assert got1.meta == cc1.meta
+
+
+def test_write_refuses_existing_array_at_group_path(tmp_path):
+    repo = _repo(tmp_path)
+    session = repo.writable_session("main")
+    root = _root_with_array(session)
+    cc = ChunkCovers.from_chunk_spans(_meta(), _per_chunk())
+    with pytest.raises(ConventionError, match="group_path"):
+        cc.write(root, "x")
+
+
 def test_registered_convention_url_names_the_public_readme_section_and_document(tmp_path):
     repo = _repo(tmp_path)
     session = repo.writable_session("main")
@@ -272,16 +313,18 @@ def test_open_refuses_companion_that_is_a_group(tmp_path):
     _refuses(_opened(tmp_path, mutate))
 
 
-def test_intersecting_skips_chunk_scan_when_region_outside_extent(monkeypatch):
+def test_intersecting_matches_brute_force_with_and_without_block_extent_candidates():
     cc = ChunkCovers.from_chunk_spans(_meta(), _per_chunk())
-    calls = []
-    real = spans.intersects_canonical
-    monkeypatch.setattr(spans, "intersects_canonical", lambda a, b: calls.append(1) or real(a, b))
-    assert not cc.intersecting(np.array([[500, 600]], dtype=np.uint64), "stare").any()
-    assert len(calls) == 1
-    calls.clear()
-    cc.intersecting(np.array([[180, 190]], dtype=np.uint64), "stare")
-    assert len(calls) > 1
+    region = np.array([[500, 600]], dtype=np.uint64)
+    assert not cc.intersecting(region, "stare").any()
+
+    region = np.array([[180, 190]], dtype=np.uint64)
+    actual = cc.intersecting(region, "stare")
+    brute = np.array([
+        spans.intersects_canonical(chunk, region)
+        for chunk in [cc.chunk(k) for k in range(cc.meta.n_chunks())]
+    ]).reshape(cc.meta.chunks_per_axis())
+    assert np.array_equal(actual, brute)
 
 
 def test_all_empty_covers_write_and_reopen(tmp_path):
