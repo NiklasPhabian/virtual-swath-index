@@ -48,6 +48,12 @@ tests missed them.
 - The slide deck embedded its figures as base64, which made it a 1.3 MB file
   that could not be reviewed in a diff. It now loads figures from
   `docs/images/`, and the Pages workflow publishes that directory's figures.
+- The rebuilt showcase called a per-pixel index "the obvious next step" for
+  the geolocation bytes. An earlier experiment in this project had already
+  measured one STARE identifier per pixel as larger than the coordinates.
+  Found when the claim was questioned and checked against that record; the
+  text was written from the dissertation's sidecar idea without rereading
+  the experiment. The documents now report the measurement.
 - Slide documentation links now use public GitHub URLs. Preparing the hosted
   deck exposed that relative links would point to files absent from the
   presentation site; earlier checks covered the repository copy, not a

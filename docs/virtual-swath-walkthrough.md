@@ -165,8 +165,10 @@ spatial language, and moves it to where virtual stores already operate: one
 small cover per physical chunk, stored next to the byte references. Nothing
 is copied. The price is coarser selection, a whole chunk at a time, and
 latitude and longitude still have to be read to filter pixels (86% of the
-bytes in the example above). A compact per-pixel index is the obvious next
-step.
+bytes in the example above). A first experiment that stored one STARE
+identifier per pixel instead was not smaller than the coordinates (59.0 MB
+against 52.7 MB for three granules), so that alone does not help. A more
+compact encoding of the geolocation, such as tie points, is untested.
 
 ## 7. Future sketch: Hyrax and DMR++ (not implemented)
 

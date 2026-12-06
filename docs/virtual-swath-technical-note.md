@@ -99,8 +99,9 @@ instead of rewriting or duplicating it.
 
 Open questions that follow directly from the measurement: query regions must
 currently be convex; query planning still opens every granule's metadata
-before pruning; and most bytes read are geolocation, which a compact
-per-pixel index could replace.
+before pruning; and most bytes read are geolocation. Storing one STARE
+identifier per pixel instead was tried and was not smaller than the
+coordinates; a more compact geolocation encoding is untested.
 
 [Icechest](https://github.com/developmentseed/icechest/tree/d8a1d162ca9a2ed489001cf5ebdcd7afce690020)
 explores a related collection problem using Icechunk for arrays and Iceberg

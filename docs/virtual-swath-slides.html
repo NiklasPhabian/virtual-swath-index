@@ -126,7 +126,7 @@
   </figure>
   <ul>
     <li>These files have only four large chunks each, so selection is coarse. Finer native chunking would sharpen it without any change here.</li>
-    <li>86% of the bytes read are latitude and longitude. A compact per-pixel index is the obvious next step.</li>
+    <li>86% of the bytes read are latitude and longitude: full-resolution coordinates in large chunks, read whole to filter a small region. One STARE identifier per pixel was tried and was not smaller; a compact geolocation encoding such as tie points is untested.</li>
   </ul>
 </section>
 
