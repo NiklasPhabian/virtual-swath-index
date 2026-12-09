@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from virtualizarr_dggs import build, hull, spans
-from virtualizarr_dggs.convention import ConventionError
+from virtual_swath_index import build, hull, spans
+from virtual_swath_index.convention import ConventionError
 
 LEVEL, DILATION = 8, 11
 SHAPE, CHUNK = (60, 90), (20, 30)
@@ -174,7 +174,7 @@ def test_build_handles_a_ragged_chunk_grid(stare):
 
 
 def test_classmethod_delegates(stare):
-    from virtualizarr_dggs import ChunkCovers
+    from virtual_swath_index import ChunkCovers
     lat, lon = _swaths()["mid"]
     a = ChunkCovers.build(lat, lon, CHUNK, scheme=stare, level=LEVEL, dilation_level=DILATION, arrays=("sst",))
     b = build.build(lat, lon, CHUNK, scheme=stare, level=LEVEL, dilation_level=DILATION, arrays=("sst",))

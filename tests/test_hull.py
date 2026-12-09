@@ -3,7 +3,7 @@ import pytest
 from hypothesis import given, settings, example
 from hypothesis import strategies as st
 
-from virtualizarr_dggs import hull
+from virtual_swath_index import hull
 
 
 def _turns(poly):

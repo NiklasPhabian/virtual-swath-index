@@ -2,12 +2,12 @@
 
 Satellite swath data is stored as granules, each with its own latitude and
 longitude per pixel, so "this place, this time" does not map to a rectangular
-grid or to a few files. `virtual-swath-index` is an independent project, not
-a fork of or affiliated with VirtualiZarr. It adds a spatial and temporal
+grid or to a few files. `virtual-swath-index` adds a spatial and temporal
 index to stores built with
 [VirtualiZarr](https://github.com/zarr-developers/VirtualiZarr) / Icechunk
-over such data without rewriting the archive. Its current Python package is
-`virtualizarr_dggs` (distribution `virtualizarr-dggs`). Each zarr chunk
+over such data without rewriting the archive. It is an independent project,
+not affiliated with VirtualiZarr. The Python package is
+`virtual_swath_index` (distribution `virtual-swath-index`). Each zarr chunk
 carries a sorted set of `[lo, hi]` intervals on a Discrete Global Grid System
 (DGGS) curve, plus observation-time bounds; a region-and-time query intersects
 these and reads only the source chunks that can contain matches.
@@ -80,7 +80,7 @@ This is research code, not a released or general-purpose package.
 ```python
 import icechunk
 import zarr
-from virtualizarr_dggs import ChunkCovers
+from virtual_swath_index import ChunkCovers
 
 repo = icechunk.Repository.open(icechunk.local_filesystem_storage("path/to/repo"))
 session = repo.readonly_session("main")
@@ -94,7 +94,7 @@ mask = covers.intersecting(region_spans, "stare")   # bool over the chunk grid
 Building covers for a new granule:
 
 ```python
-from virtualizarr_dggs import ChunkCovers, schemes
+from virtual_swath_index import ChunkCovers, schemes
 
 stare = schemes.get("stare")
 covers = ChunkCovers.build(lat, lon, chunk_shape=(203, 271), scheme=stare, level=10,
@@ -141,7 +141,7 @@ VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release -m ../RustSTARE/crate
 
 ```bash
 .venv/bin/pip install -e ".[demo]"
-.venv/bin/python -m virtualizarr_dggs.demo            # CMR + HEAD, no login needed
+.venv/bin/python -m virtual_swath_index.demo            # CMR + HEAD, no login needed
 ```
 
 The DMR++ sidecar is not advertised in CMR; the tool derives
@@ -153,9 +153,9 @@ bytes (`open_virtual`) needs an Earthdata Login in `~/.netrc`
 ## Demo (MODIS-Aqua L2P SST)
 
 ```bash
-python -m virtualizarr_dggs.demo inputs                 # step 1: granule, DMR++, byte reach
-python -m virtualizarr_dggs.demo build --repo ./sst-repo  # step 2: virtual manifest + covers (needs URS creds)
-python -m virtualizarr_dggs.demo query --repo ./sst-repo  # step 3: region query; exit 1 on any false negative
+python -m virtual_swath_index.demo inputs                 # step 1: granule, DMR++, byte reach
+python -m virtual_swath_index.demo build --repo ./sst-repo  # step 2: virtual manifest + covers (needs URS creds)
+python -m virtual_swath_index.demo query --repo ./sst-repo  # step 3: region query; exit 1 on any false negative
 ```
 
 `build` writes the DMR++ manifest with `vds.vz.to_icechunk` and the
@@ -170,7 +170,7 @@ reported separately and are not part of that ratio.
 ## Build the initial multi-granule collection
 
 ```bash
-.venv/bin/python -m virtualizarr_dggs.demo collection-build --repo ./sst-collection --level 10 --dilation-level 13
+.venv/bin/python -m virtual_swath_index.demo collection-build --repo ./sst-collection --level 10 --dilation-level 13
 ```
 
 This builds the fixed 2024-06-15 00:00, 00:05, and 00:10 UTC MODIS-Aqua
@@ -189,7 +189,7 @@ Time offsets must be in seconds and have no non-identity `scale_factor` or
 For a larger time window, specify all three selection options:
 
 ```bash
-.venv/bin/python -m virtualizarr_dggs.demo collection-build --repo ./sst-day \
+.venv/bin/python -m virtual_swath_index.demo collection-build --repo ./sst-day \
   --start 2024-06-15T00:00:00Z --end 2024-06-16T00:00:00Z --limit 331
 ```
 
@@ -200,7 +200,7 @@ existing destinations are never overwritten.
 ## Query the collection
 
 ```bash
-.venv/bin/python -m virtualizarr_dggs.demo query \
+.venv/bin/python -m virtual_swath_index.demo query \
   --repo ./sst-collection \
   --region lat1,lon1,lat2,lon2,lat3,lon3,lat4,lon4 \
   --start 2024-06-15T00:00:00Z \
@@ -233,8 +233,8 @@ repairing it. Repeated queries against one immutable snapshot can opt into
 validating once:
 
 ```python
-from virtualizarr_dggs.collection import run_collection_query
-from virtualizarr_dggs._validated_snapshot import prepare_validated_snapshot
+from virtual_swath_index.collection import run_collection_query
+from virtual_swath_index._validated_snapshot import prepare_validated_snapshot
 
 handle = prepare_validated_snapshot(
     repo, snapshot_id, scheme=scheme, trust_immutable=True
@@ -267,7 +267,7 @@ over-fetch across all selected arrays. To reproduce a build and query
 measurement, run:
 
 ```bash
-.venv/bin/python -m virtualizarr_dggs.demo.measure --repo ./sst-measure
+.venv/bin/python -m virtual_swath_index.demo.measure --repo ./sst-measure
 ```
 
 Use `--existing` to measure an existing repository, or provide
@@ -285,7 +285,7 @@ For an interruptible long build, use a checkpoint on the same filesystem as
 the destination:
 
 ```bash
-.venv/bin/python -m virtualizarr_dggs.demo.measure --repo ./sst-day \
+.venv/bin/python -m virtual_swath_index.demo.measure --repo ./sst-day \
   --checkpoint ./sst-day-checkpoint --checkpoint-every 10 \
   --build-start 2024-06-15T00:00:00Z --build-end 2024-06-15T23:59:59Z --limit 331
 ```
@@ -323,17 +323,17 @@ UTC window documented in
 three-granule collection built above; use a region and time inside your own
 collection's coverage, or the result is empty.
 
-`virtualizarr_dggs.xarray` plans the same collection query as above but
+`virtual_swath_index.xarray` plans the same collection query as above but
 returns an `xarray.Dataset` backed by Dask. It is an explicit method, not
 xarray's `.sel()`/`.where()`: ordinary xarray selection never consults the
 DGGS index.
 
 ```python
 import zarr
-from virtualizarr_dggs import schemes
-from virtualizarr_dggs.demo.cli import edl_token   # Earthdata token from env/~/.netrc, or None
-from virtualizarr_dggs.demo.store import open_repo
-from virtualizarr_dggs.xarray import open_collection
+from virtual_swath_index import schemes
+from virtual_swath_index.demo.cli import edl_token   # Earthdata token from env/~/.netrc, or None
+from virtual_swath_index.demo.store import open_repo
+from virtual_swath_index.xarray import open_collection
 
 repo = open_repo("./sst-collection", token=edl_token())   # token only in the open-time config
 session = repo.readonly_session("main")

@@ -5,6 +5,15 @@ tests missed them.
 
 ## Unreleased
 
+### Package
+
+#### Changed
+- Renamed the Python package from `virtualizarr_dggs` to `virtual_swath_index`
+  (distribution `virtualizarr-dggs` to `virtual-swath-index`) to match the
+  repository and to stop borrowing VirtualiZarr's name. Older changelog entries
+  below keep the old module paths. `import virtualizarr_dggs` no longer works;
+  there is no compatibility shim.
+
 ### Collection index
 
 #### Fixed

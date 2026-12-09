@@ -18,7 +18,7 @@ GHRSST MODIS-Aqua L2P SST, short name `MODIS_A-JPL-L2P-v2019.0`, version
 `2019.0`, discovered through NASA CMR. Earthdata Login credentials and access
 to CMR and the source files are required to reproduce. NASA catalog holdings
 can change, so the granules are fixed by identifier in
-`virtualizarr_dggs/demo/inputs.py` (`DEMO_GRANULE_NAMES`): the 2024-06-15
+`virtual_swath_index/demo/inputs.py` (`DEMO_GRANULE_NAMES`): the 2024-06-15
 granules starting 00:00:00, 00:05:00 and 00:10:00 UTC.
 
 Dataset citation: JPL/OBPG/RSMAS, GHRSST Level 2P Global Sea Surface Skin
@@ -120,7 +120,7 @@ Run `docs/figures/gather.py` with `--region bight` to write the separate
 Build the three fixed granules (about two minutes in the recorded run):
 
 ```bash
-python -m virtualizarr_dggs.demo collection-build \
+python -m virtual_swath_index.demo collection-build \
   --repo ./sst-collection --level 10 --dilation-level 13
 ```
 
@@ -128,7 +128,7 @@ Run the query. The command reports matches and over-fetch; it does not
 independently check for false negatives:
 
 ```bash
-python -m virtualizarr_dggs.demo query \
+python -m virtual_swath_index.demo query \
   --repo ./sst-collection \
   --region=-38,12.5,-38,13.5,-34,13.5,-34,12.5 \
   --start 2024-06-15T00:04:00Z --end 2024-06-15T00:06:00Z \
@@ -139,7 +139,7 @@ Per-array stored bytes and timings were measured with the measurement tool
 against an existing collection:
 
 ```bash
-python -m virtualizarr_dggs.demo.measure --existing --repo ./sst-collection
+python -m virtual_swath_index.demo.measure --existing --repo ./sst-collection
 ```
 
 Its defaults are the region, window and levels above. The recorded timing run
@@ -148,7 +148,7 @@ expected to be reproduced exactly by the three-granule repository. The
 331-granule build below was produced with a new repository path:
 
 ```bash
-python -m virtualizarr_dggs.demo.measure --repo ./sst-331 \
+python -m virtual_swath_index.demo.measure --repo ./sst-331 \
   --build-start 2024-06-15T00:00:00Z --build-end 2024-06-15T23:59:59Z \
   --limit 331 --level 10 --dilation-level 13
 ```

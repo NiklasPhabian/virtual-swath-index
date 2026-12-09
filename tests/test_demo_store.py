@@ -5,9 +5,9 @@ import pytest
 import zarr
 from zarr.core.sync import sync
 
-from virtualizarr_dggs.convention import ConventionError
-from virtualizarr_dggs.covers import ChunkCovers
-from virtualizarr_dggs.demo import store as demo_store
+from virtual_swath_index.convention import ConventionError
+from virtual_swath_index.covers import ChunkCovers
+from virtual_swath_index.demo import store as demo_store
 
 ARR = "sea_surface_temperature"
 
@@ -45,7 +45,7 @@ def test_add_covers_ignores_finite_geolocation_fill_values(native_store, stare):
                                  level=12, dilation_level=14, arrays=(ARR,))
     np.testing.assert_array_equal(covers.chunk(0), expected.chunk(0))
     lat, lon = root["lat"][:7, :10], root["lon"][:7, :10]
-    from virtualizarr_dggs import spans
+    from virtual_swath_index import spans
     pixel_spans = stare.spans(stare.cells(lat.ravel(), lon.ravel(), 14))
     assert spans.contains(covers.chunk(0), pixel_spans).all()
 
@@ -172,7 +172,7 @@ def _collection_dataset(time, shape, *, leading=1):
 
 
 def _collection_refs(names):
-    from virtualizarr_dggs.demo.inputs import GranuleRef
+    from virtual_swath_index.demo.inputs import GranuleRef
 
     return [
         GranuleRef(
@@ -673,7 +673,7 @@ def test_build_collection_store_rejects_invalid_cover_level_before_repo_creation
 
 
 def test_build_collection_store_rejects_missing_geolocation_before_repo_creation(tmp_path):
-    from virtualizarr_dggs.convention import ConventionError
+    from virtual_swath_index.convention import ConventionError
 
     name = "g0"
     dataset = _collection_dataset("2024-06-15T00:00:00", (4, 6)).drop_vars("lat")
@@ -688,7 +688,7 @@ def test_build_collection_store_rejects_missing_geolocation_before_repo_creation
 
 
 def test_build_collection_store_rejects_mismatched_geolocation_chunks_before_repo_creation(tmp_path):
-    from virtualizarr_dggs.convention import ConventionError
+    from virtual_swath_index.convention import ConventionError
 
     name = "g0"
     class SourceArray:
@@ -733,7 +733,7 @@ def test_build_collection_store_rejects_mismatched_geolocation_chunks_before_rep
 
 
 def test_build_collection_store_rejects_non_singleton_time_before_repo_creation(tmp_path):
-    from virtualizarr_dggs.convention import ConventionError
+    from virtual_swath_index.convention import ConventionError
 
     name = "g0"
     dataset = _collection_dataset("2024-06-15T00:00:00", (4, 6), leading=2)
@@ -751,7 +751,7 @@ def test_build_collection_store_rejects_non_singleton_time_before_repo_creation(
 
 @pytest.mark.parametrize("name", ["../escape", "", "."])
 def test_build_collection_store_rejects_unsafe_group_paths_before_repo_creation(tmp_path, name):
-    from virtualizarr_dggs.convention import ConventionError
+    from virtual_swath_index.convention import ConventionError
 
     path = tmp_path / "invalid"
     opened = []
@@ -766,7 +766,7 @@ def test_build_collection_store_rejects_unsafe_group_paths_before_repo_creation(
 
 
 def test_build_collection_store_rejects_duplicate_granule_ids_before_repo_creation(tmp_path):
-    from virtualizarr_dggs.convention import ConventionError
+    from virtual_swath_index.convention import ConventionError
 
     ref = _collection_refs(("g0",))[0]
     dataset = _collection_dataset("2024-06-15T00:00:00", (4, 6))

@@ -21,10 +21,10 @@ import zarr
 from matplotlib.colors import ListedColormap
 from matplotlib.patches import Patch
 
-from virtualizarr_dggs import schemes, spans
-from virtualizarr_dggs.collection import ARR
-from virtualizarr_dggs.covers import ChunkCovers
-from virtualizarr_dggs.demo.store import open_repo
+from virtual_swath_index import schemes, spans
+from virtual_swath_index.collection import ARR
+from virtual_swath_index.covers import ChunkCovers
+from virtual_swath_index.demo.store import open_repo
 
 OUT = Path(__file__).resolve().parents[1] / "images"
 PC = ccrs.PlateCarree()

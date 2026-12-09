@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 import zarr
 
-from virtualizarr_dggs import spans
-from virtualizarr_dggs.convention import ChunkCoverMeta, ConventionError
-from virtualizarr_dggs.covers import ChunkCovers
+from virtual_swath_index import spans
+from virtual_swath_index.convention import ChunkCoverMeta, ConventionError
+from virtual_swath_index.covers import ChunkCovers
 
 _ROOT = Path(__file__).resolve().parents[1]
 

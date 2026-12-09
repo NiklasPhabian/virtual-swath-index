@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "virtualizarr-dggs"
+name = "virtual-swath-index"
 version = "0.0.1"
 description = "DGGS chunk covers for virtual zarr stores over swath data"
 license = "MIT"
@@ -26,4 +26,4 @@ testpaths = ["tests"]
 markers = ["network: hits NASA Earthdata; skipped without credentials"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["virtualizarr_dggs"]
+packages = ["virtual_swath_index"]

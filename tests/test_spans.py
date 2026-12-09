@@ -4,7 +4,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tests.conftest import any_spans, dense_spans, sids
-from virtualizarr_dggs import spans
+from virtual_swath_index import spans
 
 
 def test_validate_accepts_canonical_and_returns_uint64_n2():

@@ -16,12 +16,12 @@ from pathlib import Path
 import numpy as np
 import zarr
 
-from virtualizarr_dggs import schemes
-from virtualizarr_dggs.collection import ARR, _plan_collection_query, run_collection_query
-from virtualizarr_dggs.covers import ChunkCovers
-from virtualizarr_dggs.demo.cli import edl_token
-from virtualizarr_dggs.demo.store import open_repo
-from virtualizarr_dggs.query import fetched_bytes, fill_values, read_geolocation
+from virtual_swath_index import schemes
+from virtual_swath_index.collection import ARR, _plan_collection_query, run_collection_query
+from virtual_swath_index.covers import ChunkCovers
+from virtual_swath_index.demo.cli import edl_token
+from virtual_swath_index.demo.store import open_repo
+from virtual_swath_index.query import fetched_bytes, fill_values, read_geolocation
 
 # Counter-clockwise convex ring off Santa Barbara, California (latitude, longitude).
 REGION_LAT = [32.0, 32.0, 36.0, 36.0]

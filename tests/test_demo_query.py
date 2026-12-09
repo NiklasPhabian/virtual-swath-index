@@ -9,12 +9,12 @@ import numpy as np
 import pytest
 import zarr
 
-from virtualizarr_dggs import query as q
-from virtualizarr_dggs.convention import ConventionError
-from virtualizarr_dggs.covers import ChunkCovers
-from virtualizarr_dggs.demo import cli
-from virtualizarr_dggs.demo import query as demo_query
-from virtualizarr_dggs.demo import store as demo_store
+from virtual_swath_index import query as q
+from virtual_swath_index.convention import ConventionError
+from virtual_swath_index.covers import ChunkCovers
+from virtual_swath_index.demo import cli
+from virtual_swath_index.demo import query as demo_query
+from virtual_swath_index.demo import store as demo_store
 
 ARR = "sea_surface_temperature"
 # A corner ring, not the swath's centre: native_store's domain (~0.24 x 0.31 deg) is small enough that a
@@ -322,7 +322,7 @@ def _write_index_spans(root, index, ids):
 def built_pruning_collection(tmp_path, stare):
     import xarray as xr
     import virtualizarr  # noqa: F401
-    from virtualizarr_dggs.demo.inputs import GranuleRef
+    from virtual_swath_index.demo.inputs import GranuleRef
 
     names = ("near", "far", "late")
     datasets = {}
@@ -445,7 +445,7 @@ def test_built_collection_prunes_each_stage_and_preserves_spherical_observations
 
 
 def test_nonconvex_collection_query_and_lazy_subset_preserve_oracle_pixels(built_pruning_collection, stare):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     root, datasets = built_pruning_collection
     lat, lon = _nonconvex_query_regions()[0]
@@ -545,8 +545,8 @@ import sys
 import icechunk
 import numpy as np
 import zarr
-from virtualizarr_dggs.query import run_collection_query
-from virtualizarr_dggs.schemes.stare import StareScheme
+from virtual_swath_index.query import run_collection_query
+from virtual_swath_index.schemes.stare import StareScheme
 repo = icechunk.Repository.open(icechunk.local_filesystem_storage(sys.argv[1]))
 root = zarr.open_group(repo.readonly_session("main").store, mode="r")
 result = run_collection_query(
@@ -555,7 +555,7 @@ result = run_collection_query(
     scheme=StareScheme(), region_level=12, pixel_level=13,
 )
 assert result.n_observations == 600
-assert not any(name == "virtualizarr_dggs.demo" or name.startswith("virtualizarr_dggs.demo.")
+assert not any(name == "virtual_swath_index.demo" or name.startswith("virtual_swath_index.demo.")
                for name in sys.modules)
 """
     proc = subprocess.run([sys.executable, "-W", "error", "-c", script,
@@ -567,7 +567,7 @@ def test_measurement_cache_replays_source_chunks_without_source_reads(built_prun
     from zarr.core.buffer import default_buffer_prototype
     from zarr.core.sync import sync
 
-    from virtualizarr_dggs.demo.measure import _SourceChunkCache
+    from virtual_swath_index.demo.measure import _SourceChunkCache
 
     root, _ = built_pruning_collection
     source = root["granules/near/lat"]
@@ -591,7 +591,7 @@ def test_measurement_cache_replays_source_chunks_without_source_reads(built_prun
 def test_measurement_cache_getsize_does_not_fetch_source_chunk(built_pruning_collection, monkeypatch):
     from zarr.core.sync import sync
 
-    from virtualizarr_dggs.demo.measure import _SourceChunkCache
+    from virtual_swath_index.demo.measure import _SourceChunkCache
 
     root, _ = built_pruning_collection
     source = root["granules/near/lat"]
@@ -614,7 +614,7 @@ def test_measurement_script_reports_offline_collection_query(built_pruning_colle
     for key in ("EARTHDATA_USERNAME", "EARTHDATA_PASSWORD", "EARTHDATA_TOKEN"):
         env.pop(key, None)
     proc = subprocess.run([
-        sys.executable, "-W", "error", "-m", "virtualizarr_dggs.demo.measure",
+        sys.executable, "-W", "error", "-m", "virtual_swath_index.demo.measure",
         "--repo", str(tmp_path / "built-collection"), "--existing",
         "--region", "29.9,-120.1,29.9,-119.8,30.3,-119.8,30.3,-120.1",
         "--start", "2024-06-15T00:00:00Z", "--end", "2024-06-15T00:00:10Z",
@@ -645,7 +645,7 @@ def test_measurement_script_reports_offline_collection_query(built_pruning_colle
 
 
 def test_measurement_records_peak_memory_before_query(built_pruning_collection, tmp_path, monkeypatch, capsys):
-    from virtualizarr_dggs.demo import measure
+    from virtual_swath_index.demo import measure
 
     monkeypatch.setattr(measure.cli, "edl_token", lambda: None)
     monkeypatch.setattr(measure.inputs, "find_demo_collection", lambda: [object()])
@@ -663,7 +663,7 @@ def test_measurement_records_peak_memory_before_query(built_pruning_collection, 
 
 
 def test_measurement_emits_durable_progress_and_passes_checkpoint(tmp_path, monkeypatch, capsys):
-    from virtualizarr_dggs.demo import measure
+    from virtual_swath_index.demo import measure
 
     monkeypatch.setattr(measure.cli, "edl_token", lambda: None)
     monkeypatch.setattr(measure.inputs, "find_demo_collection", lambda: [object()])
@@ -830,7 +830,7 @@ def test_collection_planning_opens_only_candidate_granule_groups(stare):
     opened = []
     original_getitem = Group.__getitem__
     original_open = ChunkCovers.open
-    from virtualizarr_dggs.collection import _plan_collection_query
+    from virtual_swath_index.collection import _plan_collection_query
 
     def tracked_getitem(self, key):
         if str(key).startswith("granules/"):
@@ -1349,7 +1349,7 @@ def test_cli_collection_build_accepts_time_window_and_limit(monkeypatch, tmp_pat
 
 
 def test_bare_module_invocation_still_runs_inputs_help():
-    proc = subprocess.run([sys.executable, "-m", "virtualizarr_dggs.demo", "--help"], capture_output=True, text=True)
+    proc = subprocess.run([sys.executable, "-m", "virtual_swath_index.demo", "--help"], capture_output=True, text=True)
     assert (
         proc.returncode == 0
         and "inputs" in proc.stdout
@@ -1361,7 +1361,7 @@ def test_bare_module_invocation_still_runs_inputs_help():
 
 @pytest.mark.network
 def test_build_and_query_real_granule(tmp_path, stare):
-    from virtualizarr_dggs.demo.inputs import DEFAULT_TEMPORAL, find_granules, open_virtual
+    from virtual_swath_index.demo.inputs import DEFAULT_TEMPORAL, find_granules, open_virtual
 
     ref = find_granules("MODIS_A-JPL-L2P-v2019.0", DEFAULT_TEMPORAL, limit=1)[0]
     token = cli.edl_token()
@@ -1378,7 +1378,7 @@ def test_build_and_query_real_granule(tmp_path, stare):
 
 @pytest.mark.network
 def test_collection_build_persists_three_real_granules(tmp_path):
-    from virtualizarr_dggs.demo.inputs import find_demo_collection
+    from virtual_swath_index.demo.inputs import find_demo_collection
 
     refs = find_demo_collection()
     token = cli.edl_token()
@@ -1426,7 +1426,7 @@ def test_collection_build_persists_three_real_granules(tmp_path):
 
 @pytest.mark.network
 def test_collection_query_real_three_granules_has_zero_exact_polygon_false_negatives(tmp_path, monkeypatch):
-    from virtualizarr_dggs.demo.inputs import find_demo_collection
+    from virtual_swath_index.demo.inputs import find_demo_collection
     from zarr.core.array import Array
 
     refs = find_demo_collection()
@@ -1535,7 +1535,7 @@ def test_collection_query_real_three_granules_has_zero_exact_polygon_false_negat
 
 
 def test_collection_plan_selects_eager_chunks_without_reading_source_arrays(built_pruning_collection, stare, monkeypatch):
-    from virtualizarr_dggs import collection
+    from virtual_swath_index import collection
     from zarr.core.array import Array
 
     root, _ = built_pruning_collection
@@ -1577,7 +1577,7 @@ def test_collection_plan_selects_eager_chunks_without_reading_source_arrays(buil
 
 
 def test_read_query_chunk_provenance_is_broadcast_not_allocated_per_sample(built_pruning_collection, stare):
-    from virtualizarr_dggs import collection
+    from virtual_swath_index import collection
 
     root, _ = built_pruning_collection
     plan = collection._plan_collection_query(
@@ -1597,7 +1597,7 @@ def test_read_query_chunk_provenance_is_broadcast_not_allocated_per_sample(built
 
 
 def test_lazy_xarray_subset_matches_eager_collection(built_pruning_collection, stare):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     root, _ = built_pruning_collection
     lat = np.array([29.9, 29.9, 30.3, 30.3])
@@ -1622,7 +1622,7 @@ def test_lazy_xarray_subset_matches_eager_collection(built_pruning_collection, s
 
 
 def test_lazy_xarray_dataset_layout_and_compact_provenance(built_pruning_collection, stare):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     root, _ = built_pruning_collection
     lat = np.array([29.9, 29.9, 30.3, 30.3])
@@ -1643,7 +1643,7 @@ def test_lazy_xarray_dataset_layout_and_compact_provenance(built_pruning_collect
 def test_lazy_xarray_subset_reads_no_source_chunks_and_compute_reads_only_selected(
         built_pruning_collection, stare, monkeypatch):
     from zarr.core.array import Array
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     root, _ = built_pruning_collection
     original = Array.__getitem__
@@ -1745,7 +1745,7 @@ EDGE_WINDOW = dict(start="2024-06-15T00:00:00", end="2024-06-15T00:00:02", regio
     {"quality_filter": lambda values: values < 0},
 ])
 def test_lazy_xarray_edge_chunks_and_filters_match_eager_and_independent_oracle(tmp_path, stare, options):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     root, data = _edge_collection(tmp_path, stare, EDGE_SPECS, quality=True)
     lat, lon = EDGE_REGION
@@ -1798,7 +1798,7 @@ def test_lazy_xarray_edge_chunks_and_filters_match_eager_and_independent_oracle(
 
 
 def test_lazy_xarray_decoded_values_and_invalid_times_are_masked_not_dropped(tmp_path, stare):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     root, data = _edge_collection(tmp_path, stare, EDGE_SPECS[:1])
     glat, glon, sst, dtime, _, reference_ns = data["a"]
@@ -1822,7 +1822,7 @@ def test_lazy_xarray_decoded_values_and_invalid_times_are_masked_not_dropped(tmp
     dict(start="2024-06-15T00:00:00", end="2024-06-15T00:00:10", far=True),
 ])
 def test_lazy_xarray_empty_selection_is_a_typed_zero_length_dataset(built_pruning_collection, stare, window):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     root, _ = built_pruning_collection
     window = dict(window)
@@ -1842,7 +1842,7 @@ def test_lazy_xarray_empty_selection_is_a_typed_zero_length_dataset(built_prunin
 
 
 def test_lazy_xarray_selected_chunks_without_hits_are_all_masked(tmp_path, stare):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     root, _ = _edge_collection(tmp_path, stare, EDGE_SPECS, quality=True)
     lat, lon = EDGE_REGION
@@ -1855,7 +1855,7 @@ def test_lazy_xarray_selected_chunks_without_hits_are_all_masked(tmp_path, stare
 
 
 def test_lazy_xarray_quality_metadata_errors_are_raised_when_planning(built_pruning_collection, tmp_path, stare):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     root, _ = built_pruning_collection
     lat = np.array([29.9, 29.9, 30.3, 30.3])
@@ -1876,7 +1876,7 @@ def test_lazy_xarray_quality_metadata_errors_are_raised_when_planning(built_prun
 
 def test_lazy_xarray_source_read_errors_propagate_from_compute(built_pruning_collection, stare, monkeypatch):
     from zarr.core.array import Array
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     root, _ = built_pruning_collection
     original = Array.__getitem__
@@ -1903,11 +1903,11 @@ class Block:
         if name.split(".")[0] in {"xarray", "dask"}:
             raise ImportError(f"blocked {name}")
 sys.meta_path.insert(0, Block())
-import virtualizarr_dggs
-import virtualizarr_dggs.query
-import virtualizarr_dggs.collection
+import virtual_swath_index
+import virtual_swath_index.query
+import virtual_swath_index.collection
 assert not any(m.split(".")[0] in {"xarray", "dask"} for m in sys.modules)
-assert "virtualizarr_dggs.xarray" not in sys.modules
+assert "virtual_swath_index.xarray" not in sys.modules
 """
     proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
@@ -1930,7 +1930,7 @@ _QUALITY_WINDOW = dict(region_level=12, pixel_level=13)
 @pytest.mark.parametrize("dtype", [np.int64, np.uint64])
 def test_lazy_xarray_wide_integer_quality_is_exact_beyond_float64_precision(
         built_pruning_collection, tmp_path, stare, dtype):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     base = 2**63 + 2**60 + 1 if dtype is np.uint64 else 2**62 + 1
     values = (np.arange(1200, dtype=np.uint64) + np.uint64(base)).astype(dtype).reshape(40, 30)
@@ -1950,7 +1950,7 @@ def test_lazy_xarray_wide_integer_quality_is_exact_beyond_float64_precision(
 
 def test_lazy_xarray_mixed_wide_integer_and_float_quality_keeps_each_granules_values(
         built_pruning_collection, tmp_path, stare):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     wide = (np.arange(1200, dtype=np.int64) + 2**62 + 1).reshape(40, 30)
     narrow = (np.arange(1200, dtype=np.float32) * 0.5).reshape(40, 30)
@@ -1975,7 +1975,7 @@ def test_lazy_xarray_mixed_wide_integer_and_float_quality_keeps_each_granules_va
 @pytest.mark.parametrize("dtype", [np.int8, np.uint16, np.int32, np.float16, np.float32])
 def test_lazy_xarray_float64_exact_quality_dtypes_stay_compact_float64(
         built_pruning_collection, tmp_path, stare, dtype):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     values = (np.arange(1200) % 100).astype(dtype).reshape(40, 30)
     root = _add_quality(tmp_path, near=values)
@@ -2003,7 +2003,7 @@ MIXED_REGION = (np.array([29.9, 29.9, 30.3, 30.3]), np.array([-120.1, -119.8, -1
 
 
 def test_eager_and_lazy_quality_keep_int64_beyond_float64_precision(built_pruning_collection, tmp_path, stare):
-    from virtualizarr_dggs.xarray import open_collection
+    from virtual_swath_index.xarray import open_collection
 
     big = 2**53 + 1
     sources = {
@@ -2056,7 +2056,7 @@ def test_eager_quality_is_empty_and_typed_when_no_observation_is_selected(built_
 
 
 def _prepare(repo, snapshot, stare, **kwargs):
-    from virtualizarr_dggs._validated_snapshot import prepare_validated_snapshot
+    from virtual_swath_index._validated_snapshot import prepare_validated_snapshot
 
     return prepare_validated_snapshot(repo, snapshot, scheme=stare, trust_immutable=True, **kwargs)
 
@@ -2070,7 +2070,7 @@ def _commit_edit(repo, edit):
 def test_validation_requires_explicit_immutable_storage_trust(
     built_pruning_collection, tmp_path, stare
 ):
-    from virtualizarr_dggs._validated_snapshot import prepare_validated_snapshot
+    from virtual_swath_index._validated_snapshot import prepare_validated_snapshot
 
     repo = demo_store.open_repo(tmp_path / "built-collection")
     snapshot = repo.lookup_branch("main")
@@ -2140,14 +2140,14 @@ def test_validation_scheme_mismatch_is_refused(built_pruning_collection, tmp_pat
         name = "s2"
         max_level = 30
 
-    from virtualizarr_dggs._validated_snapshot import prepare_validated_snapshot
+    from virtual_swath_index._validated_snapshot import prepare_validated_snapshot
 
     with pytest.raises(ConventionError, match="spatial scheme differs"):
         prepare_validated_snapshot(repo, repo.lookup_branch("main"), scheme=Other(), trust_immutable=True)
 
 
 def test_validated_snapshot_cannot_be_constructed_directly(built_pruning_collection, tmp_path, stare):
-    from virtualizarr_dggs._validated_snapshot import ValidatedSnapshot
+    from virtual_swath_index._validated_snapshot import ValidatedSnapshot
 
     handle = _prepare(demo_store.open_repo(tmp_path / "built-collection"),
                       demo_store.open_repo(tmp_path / "built-collection").lookup_branch("main"), stare)
@@ -2167,7 +2167,7 @@ def _handle_for(tmp_path, stare, snapshot=None):
 
 
 def _plan_pair(handle, stare, region, **window):
-    from virtualizarr_dggs.collection import _plan_collection_query
+    from virtual_swath_index.collection import _plan_collection_query
 
     kwargs = dict(scheme=stare, region_level=11, **window)
     strict = _plan_collection_query(handle.root, *region, **kwargs)
@@ -2276,7 +2276,7 @@ def test_fast_observations_match_strict_observations(built_pruning_collection, t
 
 
 def test_fast_plan_reads_only_time_candidate_span_chunks(built_pruning_collection, tmp_path, stare, monkeypatch):
-    from virtualizarr_dggs.collection import _plan_collection_query
+    from virtual_swath_index.collection import _plan_collection_query
 
     repo = demo_store.open_repo(tmp_path / "built-collection")
     snapshot = _commit_edit(repo, lambda root: _rewrite_spans(root, chunk_rows=1))
@@ -2311,7 +2311,7 @@ def test_fast_plan_reads_only_time_candidate_span_chunks(built_pruning_collectio
 @pytest.mark.parametrize("chunk_rows", [2, 4, 7])
 def test_fast_plan_reads_each_shared_span_chunk_once(
         built_pruning_collection, tmp_path, stare, monkeypatch, chunk_rows):
-    from virtualizarr_dggs.collection import _plan_collection_query
+    from virtual_swath_index.collection import _plan_collection_query
 
     repo = demo_store.open_repo(tmp_path / "built-collection")
     snapshot = _commit_edit(repo, lambda root: _rewrite_spans(root, keep_empty_for="far", chunk_rows=chunk_rows))
@@ -2344,7 +2344,7 @@ def test_fast_plan_reads_each_shared_span_chunk_once(
 
 def _forged(handle, issue="original", **fields):
     """Copy of an issued handle; `issue` registers it with the original record, its own record, or not at all."""
-    from virtualizarr_dggs._validated_snapshot import _ISSUED, ValidatedSnapshot
+    from virtual_swath_index._validated_snapshot import _ISSUED, ValidatedSnapshot
 
     forged = object.__new__(ValidatedSnapshot)
     for slot in set(ValidatedSnapshot.__slots__) - {"__weakref__"}:
@@ -2383,7 +2383,7 @@ def _refusal_cases(handle, repo, tmp_path):
 @pytest.mark.parametrize("case", ["independent-root", "unissued", "altered-record", "missing-record", "changed-snapshot",
                                   "validator-version", "index-path", "writable", "not-a-handle"])
 def test_fast_plan_refuses_unusable_handles(built_pruning_collection, tmp_path, stare, case):
-    from virtualizarr_dggs.collection import _plan_collection_query
+    from virtual_swath_index.collection import _plan_collection_query
 
     repo, handle = _handle_for(tmp_path, stare)
     bad, root = _refusal_cases(handle, repo, tmp_path)[case]
@@ -2396,7 +2396,7 @@ def test_fast_plan_refuses_unusable_handles(built_pruning_collection, tmp_path, 
 
 def test_fast_plan_refuses_wrong_scheme_and_record_scheme(built_pruning_collection, tmp_path, stare):
     import dataclasses
-    from virtualizarr_dggs.collection import _plan_collection_query
+    from virtual_swath_index.collection import _plan_collection_query
 
     repo, handle = _handle_for(tmp_path, stare)
     bad = _forged(handle, "own", _record=dataclasses.replace(handle.record, scheme_name="s2"))
@@ -2408,7 +2408,7 @@ def test_fast_plan_refuses_wrong_scheme_and_record_scheme(built_pruning_collecti
 
 
 def test_fast_plan_refuses_corrupt_candidate_cover(built_pruning_collection, tmp_path, stare):
-    from virtualizarr_dggs.collection import _plan_collection_query
+    from virtual_swath_index.collection import _plan_collection_query
 
     repo = demo_store.open_repo(tmp_path / "built-collection")
 
@@ -2430,8 +2430,8 @@ def test_fast_plan_refuses_corrupt_candidate_cover(built_pruning_collection, tmp
 @pytest.mark.parametrize("defect", ["candidate-span", "offsets"])
 def test_fast_plan_revalidates_what_it_reads_from_an_unvalidated_snapshot(
         built_pruning_collection, tmp_path, stare, monkeypatch, defect):
-    from virtualizarr_dggs import _validated_snapshot
-    from virtualizarr_dggs.collection import _plan_collection_query
+    from virtual_swath_index import _validated_snapshot
+    from virtual_swath_index.collection import _plan_collection_query
 
     repo = demo_store.open_repo(tmp_path / "built-collection")
 
@@ -2460,7 +2460,7 @@ def test_fast_plan_revalidates_what_it_reads_from_an_unvalidated_snapshot(
 @pytest.mark.parametrize("slot", ["_root", "_session"])
 def test_fast_plan_refuses_handle_whose_root_or_session_was_swapped(
         built_pruning_collection, tmp_path, stare, slot):
-    from virtualizarr_dggs.collection import _plan_collection_query
+    from virtual_swath_index.collection import _plan_collection_query
 
     repo, handle = _handle_for(tmp_path, stare)
     advanced = _commit_edit(repo, lambda r: r["collection/index"].attrs.update({"touched": 1}))
@@ -2494,8 +2494,8 @@ MALFORMED_INDEX_COLUMNS = {
 @pytest.mark.parametrize("defect", list(MALFORMED_INDEX_COLUMNS))
 def test_malformed_granule_columns_are_refused_by_strict_prepare_and_fast(
         built_pruning_collection, tmp_path, stare, monkeypatch, defect):
-    from virtualizarr_dggs import _validated_snapshot
-    from virtualizarr_dggs.collection import _plan_collection_query
+    from virtual_swath_index import _validated_snapshot
+    from virtual_swath_index.collection import _plan_collection_query
 
     name, make, message = MALFORMED_INDEX_COLUMNS[defect]
     repo = demo_store.open_repo(tmp_path / "built-collection")

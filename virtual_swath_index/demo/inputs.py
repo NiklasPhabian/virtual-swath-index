@@ -266,7 +266,7 @@ def format_report(short_name: str, temporal: tuple[str, str], findings: list[Gra
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m virtualizarr_dggs.demo")
+    ap = argparse.ArgumentParser(prog="python -m virtual_swath_index.demo")
     ap.add_argument("--short-name", default=DEFAULT_SHORT_NAME)
     ap.add_argument("--temporal", nargs=2, metavar=("START", "END"), default=list(DEFAULT_TEMPORAL))
     ns = ap.parse_args(argv)

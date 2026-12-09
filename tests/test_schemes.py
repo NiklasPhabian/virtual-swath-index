@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from virtualizarr_dggs import schemes
+from virtual_swath_index import schemes
 
 
 def test_scheme_name_accepts_string_or_scheme_object():
@@ -41,7 +41,7 @@ def test_stare_spans_match_oracle(stare, oracle):
 
 
 def test_stare_region_cover_is_canonical_and_matches_oracle(stare, oracle):
-    from virtualizarr_dggs import spans
+    from virtual_swath_index import spans
 
     lat = np.array([0.0, 0.0, 1.0, 1.0])
     lon = np.array([0.0, 1.0, 1.0, 0.0])
@@ -51,7 +51,7 @@ def test_stare_region_cover_is_canonical_and_matches_oracle(stare, oracle):
 
 
 def test_stare_query_cover_handles_concavity_orientation_and_convex_parity(stare):
-    from virtualizarr_dggs.query import pixels_in_region
+    from virtual_swath_index.query import pixels_in_region
 
     lat = np.array([0.0, 0.0, 1.0, 1.0, 3.0, 3.0])
     lon = np.array([0.0, 4.0, 4.0, 1.0, 1.0, 0.0])
@@ -88,7 +88,7 @@ def test_stare_cell_radius_bounds_sampled_trixels(stare, level):
     """No vertex API: sample each trixel densely around a random point and check its sampled extent. The
     trixel fits a disc of radius cell_radius about its sample centroid, and its diameter is within
     2*cell_radius — the bound build relies on (edges are ~1.5x cell_radius, so this is not an edge bound)."""
-    from virtualizarr_dggs import hull
+    from virtual_swath_index import hull
 
     bound = stare.cell_radius(level)
     rng = np.random.default_rng(level)

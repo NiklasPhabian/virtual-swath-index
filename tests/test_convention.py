@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from virtualizarr_dggs.convention import CONVENTION_VERSION, ChunkCoverMeta, ConventionError
+from virtual_swath_index.convention import CONVENTION_VERSION, ChunkCoverMeta, ConventionError
 
 
 def _meta(**over):
@@ -127,7 +127,7 @@ def test_from_attrs_refuses_version_0_1():
 
 
 def _meta_small(array_shape, chunk_shape):
-    from virtualizarr_dggs.convention import ChunkCoverMeta
+    from virtual_swath_index.convention import ChunkCoverMeta
     return ChunkCoverMeta(scheme="stare", array_shape=array_shape, chunk_shape=chunk_shape,
                           geolocation={"lat": "lat", "lon": "lon"},
                           cover={"strategy": "hull", "level": 8, "dilation_level": 11}, arrays=("x",))

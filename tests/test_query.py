@@ -3,8 +3,8 @@ import pytest
 import zarr
 from zarr.core.sync import sync
 
-from virtualizarr_dggs import query
-from virtualizarr_dggs.convention import ChunkCoverMeta, ConventionError
+from virtual_swath_index import query
+from virtual_swath_index.convention import ChunkCoverMeta, ConventionError
 from tests.conftest import SWATH_CHUNK, SWATH_SHAPE, swath_grid
 
 
@@ -89,7 +89,7 @@ def test_read_geolocation_masks_missing_values_as_well_as_fill(native_store):
     (np.iinfo(np.int64).min + 1, [0, -1], [np.iinfo(np.int64).min + 1, np.iinfo(np.int64).min]),
 ])
 def test_observation_time_addition_preserves_int64_boundaries(reference, offsets, expected):
-    from virtualizarr_dggs.collection import _observation_times_ns
+    from virtual_swath_index.collection import _observation_times_ns
     result = _observation_times_ns(int(reference), np.asarray(offsets, dtype=np.int64))
     np.testing.assert_array_equal(result, np.asarray(expected, dtype=np.int64))
 
@@ -99,19 +99,19 @@ def test_observation_time_addition_preserves_int64_boundaries(reference, offsets
     (np.iinfo(np.int64).min, -1),
 ])
 def test_observation_time_addition_rejects_int64_overflow(reference, offset):
-    from virtualizarr_dggs.collection import _observation_times_ns
+    from virtual_swath_index.collection import _observation_times_ns
     with pytest.raises(ConventionError, match="nanosecond range"):
         _observation_times_ns(int(reference), np.asarray([offset], dtype=np.int64))
 
 
 def test_observation_offset_rejects_float_rounded_past_int64_max():
-    from virtualizarr_dggs.collection import _offsets_to_ns
+    from virtual_swath_index.collection import _offsets_to_ns
     with pytest.raises(ConventionError, match="nanosecond range"):
         _offsets_to_ns(np.asarray([2**63 / 1_000_000_000], dtype=np.float64))
 
 
 def test_observation_offset_rejects_float_multiplication_overflow():
-    from virtualizarr_dggs.collection import _offsets_to_ns
+    from virtual_swath_index.collection import _offsets_to_ns
     with pytest.raises(ConventionError, match="nanosecond"):
         _offsets_to_ns(np.asarray([1e308], dtype=np.float64))
 

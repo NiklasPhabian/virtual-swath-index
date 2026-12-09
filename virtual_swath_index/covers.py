@@ -95,7 +95,7 @@ class ChunkCovers:
 
     @classmethod
     def build(cls, lat, lon, chunk_shape, *, scheme, level, dilation_level, arrays, geolocation=("lat", "lon")):
-        """`hull` strategy; see `virtualizarr_dggs.build`."""
+        """`hull` strategy; see `virtual_swath_index.build`."""
         from .build import build  # build imports ChunkCovers
 
         return build(lat, lon, chunk_shape, scheme=scheme, level=level, dilation_level=dilation_level,

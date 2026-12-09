@@ -1,4 +1,4 @@
-"""`python -m virtualizarr_dggs.demo {inputs,build,query}`."""
+"""`python -m virtual_swath_index.demo {inputs,build,query}`."""
 
 from __future__ import annotations
 
@@ -153,7 +153,7 @@ def _query(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="python -m virtualizarr_dggs.demo")
+    p = argparse.ArgumentParser(prog="python -m virtual_swath_index.demo")
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("inputs", help="step 1: verify granule + DMR++ + byte reach").set_defaults(fn=None)
     b = sub.add_parser("build", help="step 2: virtual manifest + covers -> local icechunk repo")

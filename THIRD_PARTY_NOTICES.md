@@ -12,7 +12,7 @@ combination is exempt.
 
 ## STAREPandas
 
-The distinct-value filtering approach in `virtualizarr_dggs/spans.py` was
+The distinct-value filtering approach in `virtual_swath_index/spans.py` was
 inspired by
 [STAREPandas `speedy_subset`](https://github.com/SpatioTemporal/STAREPandas/blob/ab50ce7fc08cf2ec9af3353a15ac5c586e1a9109/starepandas/tools/spatial_conversions.py#L557).
 The following is the license distributed with that project:

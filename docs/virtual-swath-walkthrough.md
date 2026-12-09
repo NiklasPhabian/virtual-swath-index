@@ -63,8 +63,8 @@ STARE also has a temporal index, but this demonstration uses STARE for
 **space** and separate UTC time bounds for time selection. For more on STARE
 cells and covers, see the [PySTARE spatial reference](https://pystare.readthedocs.io/en/latest/reference/spatial.html);
 this project uses RustSTARE rather than PySTARE. Its backend and interval
-operations are in [`stare.py`](../virtualizarr_dggs/schemes/stare.py) and
-[`spans.py`](../virtualizarr_dggs/spans.py).
+operations are in [`stare.py`](../virtual_swath_index/schemes/stare.py) and
+[`spans.py`](../virtual_swath_index/spans.py).
 
 ## 3. Virtual references and companion covers
 

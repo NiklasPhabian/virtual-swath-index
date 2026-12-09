@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from virtualizarr_dggs.demo import inputs
+from virtual_swath_index.demo import inputs
 
 FIXTURE = Path(__file__).parent / "fixtures" / "cmr_modis_a_l2p_20240615T0000.json"
 NAME = "20240615000000-JPL-L2P_GHRSST-SSTskin-MODIS_A-N-v02.0-fv01.0"

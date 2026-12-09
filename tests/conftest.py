@@ -28,7 +28,7 @@ def oracle():
 @pytest.fixture(scope="session")
 def stare():
     _import_ruststare("ruststare")
-    from virtualizarr_dggs.schemes.stare import StareScheme
+    from virtual_swath_index.schemes.stare import StareScheme
 
     return StareScheme()
 
@@ -135,7 +135,7 @@ def native_store_l2p(tmp_path):
 
 
 def pytest_collection_modifyitems(config, items):
-    from virtualizarr_dggs.demo.inputs import has_earthdata_credentials
+    from virtual_swath_index.demo.inputs import has_earthdata_credentials
 
     if has_earthdata_credentials():
         return
