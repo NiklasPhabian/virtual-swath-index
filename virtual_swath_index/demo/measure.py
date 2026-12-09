@@ -80,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--existing", action="store_true", help="query an existing collection instead of building")
     parser.add_argument("--checkpoint", type=Path, help="persist build checkpoints here and resume them on retry")
     parser.add_argument("--checkpoint-every", type=int, default=10, help="checkpoint after this many granules")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="granules read and indexed concurrently (writes stay serial and ordered)")
     parser.add_argument("--build-start")
     parser.add_argument("--build-end")
     parser.add_argument("--limit", type=int)
@@ -125,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         build_collection_store(repo_path, refs, token=token, scheme=cli._scheme(),
                                level=args.level, dilation_level=args.dilation_level,
                                checkpoint_path=args.checkpoint, checkpoint_every=args.checkpoint_every,
-                               progress=report_progress)
+                               progress=report_progress, workers=args.workers)
         build_seconds = time.perf_counter() - before
         build_peak_rss_kib = _peak_rss_kib()
 

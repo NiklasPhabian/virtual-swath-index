@@ -1,3 +1,5 @@
+import json
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -275,8 +277,11 @@ def test_collection_build_streams_and_closes_each_dataset(tmp_path, stare, monke
     monkeypatch.setattr(demo_store, "write_virtual", write_one)
     with pytest.warns(UserWarning, match="entirely non-virtual"):
         demo_store.build_collection_store(tmp_path / "streamed", refs, open_fn=open_one, scheme=stare)
+    # Each granule's references are written twice: into a scratch in-memory store, through which its
+    # geolocation is read and its covers are built, and then into the destination. The next granule
+    # is not opened until the previous one is closed.
     assert events == [(action, name) for name in ("g0", "g1", "g2")
-                      for action in ("open", "write", "close")]
+                      for action in ("open", "write", "write", "close")]
 
 
 def test_collection_build_removes_unpublished_store_after_mid_build_failure(tmp_path, stare, monkeypatch):
@@ -776,3 +781,70 @@ def test_build_collection_store_rejects_duplicate_granule_ids_before_repo_creati
         demo_store.build_collection_store(path, (ref, ref), open_fn=lambda _: dataset)
 
     assert not path.exists()
+
+
+def _collection_fingerprint(path):
+    """Every array's bytes and every group's attrs, except the checkpoint attribute, in sorted path order."""
+    root = zarr.open_group(demo_store.open_repo(path).readonly_session("main").store, mode="r")
+    out = {}
+    for key, node in sorted(root.members(max_depth=None)):
+        attrs = {k: v for k, v in node.attrs.asdict().items() if k != demo_store._CHECKPOINT_ATTR}
+        out[key] = (json.dumps(attrs, sort_keys=True, default=str),
+                    node[:].tobytes() if isinstance(node, zarr.Array) else None)
+    return out
+
+
+@pytest.mark.parametrize("checkpointed", [False, True])
+def test_build_collection_store_with_workers_matches_serial_build(tmp_path, stare, checkpointed):
+    names = tuple(f"g{i}" for i in range(7))
+    datasets = {
+        name: _collection_dataset(f"2024-06-15T00:{5 * i:02d}:00", (4 + i, 6 + i)) for i, name in enumerate(names)
+    }
+    datasets["g3"]["sst_dtime"].data[...] = -32768
+    opened_on = {}
+
+    def open_one(ref):
+        opened_on.setdefault(ref.name, threading.get_ident())
+        return datasets[ref.name]
+
+    kwargs = dict(scheme=stare, level=8, dilation_level=11)
+    if checkpointed:
+        kwargs.update(checkpoint_every=3)
+    with pytest.warns(UserWarning, match="entirely non-virtual"):
+        serial = demo_store.build_collection_store(
+            tmp_path / "serial", _collection_refs(names), open_fn=open_one,
+            checkpoint_path=(tmp_path / "ckpt-serial") if checkpointed else None, **kwargs,
+        )
+    opened_on.clear()
+    with pytest.warns(UserWarning, match="entirely non-virtual"):
+        threaded = demo_store.build_collection_store(
+            tmp_path / "threaded", _collection_refs(names), open_fn=open_one, workers=4,
+            checkpoint_path=(tmp_path / "ckpt-threaded") if checkpointed else None, **kwargs,
+        )
+
+    assert threaded == serial
+    assert _collection_fingerprint(tmp_path / "threaded") == _collection_fingerprint(tmp_path / "serial")
+    assert threading.get_ident() not in opened_on.values(), "workers>1 must open granules off the main thread"
+
+
+def test_build_collection_store_with_workers_rejects_bad_count(tmp_path, stare):
+    with pytest.raises(ValueError, match="workers"):
+        demo_store.build_collection_store(
+            tmp_path / "x", _collection_refs(("g0",)), open_fn=lambda ref: None, scheme=stare, workers=0,
+        )
+
+
+def test_build_collection_store_with_workers_propagates_worker_error(tmp_path, stare):
+    names = ("g0", "g1", "g2")
+
+    def open_one(ref):
+        if ref.name == "g1":
+            raise RuntimeError("boom in worker")
+        return _collection_dataset("2024-06-15T00:00:00", (4, 6))
+
+    with pytest.raises(RuntimeError, match="boom in worker"):
+        demo_store.build_collection_store(
+            tmp_path / "x", _collection_refs(names), open_fn=open_one, scheme=stare, level=8,
+            dilation_level=11, workers=3,
+        )
+    assert not (tmp_path / "x").exists()

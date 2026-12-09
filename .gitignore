@@ -18,3 +18,10 @@ GEMINI.md
 .superpowers/
 docs/superpowers/
 docs/2026-*.md
+sst-day/
+sst-day-checkpoint/
+figure-cache/
+.venv-setup.log
+*.log
+sst-day-checkpoint.lock
+sst-*/

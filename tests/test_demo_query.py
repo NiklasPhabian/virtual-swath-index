@@ -1295,9 +1295,9 @@ def test_cli_collection_build_discovers_and_builds_the_fixed_collection(monkeypa
     monkeypatch.setattr(cli, "edl_token", lambda: "SENTINEL")
     seen = {}
 
-    def build(path, granules, *, open_fn, token, scheme, level, dilation_level):
+    def build(path, granules, *, open_fn, token, scheme, level, dilation_level, workers):
         seen.update(path=path, granules=granules, open_fn=open_fn, token=token, scheme=scheme,
-                    level=level, dilation_level=dilation_level)
+                    level=level, dilation_level=dilation_level, workers=workers)
         return SimpleNamespace(
             granule_ids=tuple(ref.name for ref in granules),
             group_paths=tuple(f"granules/{ref.name}" for ref in granules),
@@ -1316,6 +1316,7 @@ def test_cli_collection_build_discovers_and_builds_the_fixed_collection(monkeypa
     assert seen["scheme"].name == "stare"
     assert seen["level"] == 8
     assert seen["dilation_level"] == 11
+    assert seen["workers"] == 1
     output = capsys.readouterr().out
     assert all(name in output for name in cli.inputs.DEMO_GRANULE_NAMES)
 

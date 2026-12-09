@@ -324,9 +324,16 @@ def build_collection_store(
     checkpoint_path: str | Path | None = None,
     checkpoint_every: int = 10,
     progress: Callable[[int, int, int, str | None], None] | None = None,
+    workers: int = 1,
 ) -> CollectionBuildReport:
-    """Write granules, per-chunk covers, and collection summaries in one Icechunk commit."""
+    """Write granules, per-chunk covers, and collection summaries in one Icechunk commit.
+
+    ``workers`` > 1 reads and indexes that many granules concurrently on threads; writes to the
+    destination stay serial and in granule order, so the result is identical to ``workers=1``.
+    """
     granules = tuple(granules)
+    if not isinstance(workers, int) or isinstance(workers, bool) or workers < 1:
+        raise ValueError("workers must be a positive integer")
     if not granules:
         raise ValueError("at least one granule is required")
     if scheme is None:
@@ -362,7 +369,7 @@ def build_collection_store(
                 checkpoint, granules, ids, open_fn=open_fn, token=token, scheme=scheme,
                 level=level, dilation_level=dilation_level,
                 checkpoint_identity=_checkpoint_identity(granules, scheme, level, dilation_level),
-                checkpoint_every=checkpoint_every, progress=progress,
+                checkpoint_every=checkpoint_every, progress=progress, workers=workers,
             )
             _publish_checkpoint(checkpoint, path)
             return report
@@ -370,7 +377,7 @@ def build_collection_store(
         staged = Path(temp) / "repo"
         report = _build_collection_unpublished(
             staged, granules, ids, open_fn=open_fn, token=token, scheme=scheme,
-            level=level, dilation_level=dilation_level,
+            level=level, dilation_level=dilation_level, workers=workers,
         )
         path.mkdir()
         try:
@@ -381,8 +388,81 @@ def build_collection_store(
     return report
 
 
+@dataclass(frozen=True)
+class _PreparedGranule:
+    """Everything a granule contributes, computed without touching the destination session."""
+
+    dataset: object
+    reference_time_ns: int
+    covers: ChunkCovers
+    chunk_time_bounds: np.ndarray
+
+
+def _prepare_granule(ref: GranuleRef, group_path: str, *, open_fn, token, scheme, level,
+                     dilation_level) -> _PreparedGranule:
+    """Open one granule and read its geolocation and time offsets through a scratch in-memory virtual store.
+
+    The source reads (DMR++, latitude, longitude, ``sst_dtime``) and the cover build are the slow part of
+    indexing a granule and share nothing with other granules, so this runs on a worker thread. The
+    destination session is written by the caller, in granule order. The scratch group carries the same
+    ``group_path`` as the destination so that array paths in errors and logs read the same either way.
+    """
+    dataset = open_fn(ref)
+    try:
+        reference_time_ns = _validate_collection_dataset(ref, dataset)
+        config = icechunk.RepositoryConfig.default()
+        config.set_virtual_chunk_container(_container(token))
+        scratch = icechunk.Repository.create(
+            icechunk.in_memory_storage(), config=config,
+            authorize_virtual_chunk_access={PODAAC_HTTPS: icechunk.credentials.HttpAccess},
+        )
+        session = scratch.writable_session("main")
+        write_virtual(dataset, session, group=group_path)
+        group = zarr.open_group(session.store, mode="r+")[group_path]
+        covers, _ = add_covers(group, scheme=scheme, level=level, dilation_level=dilation_level,
+                               arrays=("sea_surface_temperature", "sst_dtime"))
+        chunk_time_bounds = _chunk_time_bounds_ns(group, covers, reference_time_ns)
+    except BaseException:
+        close = getattr(dataset, "close", None)
+        if close is not None:
+            close()
+        raise
+    return _PreparedGranule(dataset, reference_time_ns, covers, chunk_time_bounds)
+
+
+def _ordered_map(fn, items, workers: int):
+    """Yield ``(item..., fn(item))`` in input order, running ``fn`` on up to ``workers`` threads ahead.
+
+    At most ``2 * workers`` results are held before the consumer takes them, so memory stays bounded
+    when the writer is slower than the workers. ``workers <= 1`` runs ``fn`` inline, unchanged.
+    """
+    items = list(items)
+    if workers <= 1:
+        for item in items:
+            yield (*item, fn(item))
+        return
+    from concurrent.futures import ThreadPoolExecutor
+
+    window = 2 * workers
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = []
+        next_index = 0
+        while next_index < len(items) or futures:
+            while next_index < len(items) and len(futures) < window:
+                futures.append((items[next_index], pool.submit(fn, items[next_index])))
+                next_index += 1
+            item, future = futures.pop(0)
+            try:
+                result = future.result()
+            except BaseException:
+                for _, pending in futures:
+                    pending.cancel()
+                raise
+            yield (*item, result)
+
+
 def _build_collection_unpublished(path, granules, ids, *, open_fn, token, scheme, level, dilation_level,
-                                  checkpoint_identity=None, checkpoint_every=10, progress=None):
+                                  checkpoint_identity=None, checkpoint_every=10, progress=None, workers=1):
     session = None
     group_paths = tuple(f"granules/{ref.name}" for ref in granules)
     granule_spans = []
@@ -430,15 +510,20 @@ def _build_collection_unpublished(path, granules, ids, *, open_fn, token, scheme
             session = repo.writable_session("main")
         if progress is not None:
             progress(completed, len(ids), completed, None)
-    for i, (ref, group_path) in enumerate(zip(granules[completed:], group_paths[completed:]), start=completed):
-        dataset = open_fn(ref)
+    def prepare(item: tuple[GranuleRef, str]) -> _PreparedGranule:
+        ref, group_path = item
+        return _prepare_granule(ref, group_path, open_fn=open_fn, token=token, scheme=scheme, level=level,
+                                dilation_level=dilation_level)
+
+    pending = zip(granules[completed:], group_paths[completed:])
+    for i, (ref, group_path, prepared) in enumerate(_ordered_map(prepare, pending, workers), start=completed):
         try:
-            reference_time_ns = _validate_collection_dataset(ref, dataset)
+            reference_time_ns = prepared.reference_time_ns
             if session is None:
                 create_repo(path)
                 repo = open_repo(path, token=token)
                 session = repo.writable_session("main")
-            write_virtual(dataset, session, group=group_path)
+            write_virtual(prepared.dataset, session, group=group_path)
             root = zarr.open_group(session.store, mode="r+")
             group = root[group_path]
             group.attrs.update(
@@ -448,14 +533,9 @@ def _build_collection_unpublished(path, granules, ids, *, open_fn, token, scheme
                     "reference_time_ns": reference_time_ns,
                 }
             )
-            covers, _ = add_covers(
-                group,
-                scheme=scheme,
-                level=level,
-                dilation_level=dilation_level,
-                arrays=("sea_surface_temperature", "sst_dtime"),
-            )
-            chunk_time_bounds = _chunk_time_bounds_ns(group, covers, reference_time_ns)
+            covers = prepared.covers
+            covers.write(group, DEFAULT_COVER_GROUP)
+            chunk_time_bounds = prepared.chunk_time_bounds
             _write_chunk_time_bounds(group, chunk_time_bounds)
             valid_chunks = chunk_time_bounds[:, 0] <= chunk_time_bounds[:, 1]
             if valid_chunks.any():
@@ -470,7 +550,7 @@ def _build_collection_unpublished(path, granules, ids, *, open_fn, token, scheme
             granule_spans.append(covers.extent)
             reference_times.append(reference_time_ns)
         finally:
-            close = getattr(dataset, "close", None)
+            close = getattr(prepared.dataset, "close", None)
             if close is not None:
                 close()
         done = i + 1

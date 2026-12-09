@@ -28,6 +28,15 @@ REGION_LAT = [32.0, 32.0, 36.0, 36.0]
 REGION_LON = [-124.0, -119.0, -119.0, -124.0]
 BIGHT_LAT = [34.5, 34.4, 34.35, 34.2, 34.05, 33.9, 33.7, 33.6, 33.15, 32.65, 31.9, 31.9, 33.2, 34.5]
 BIGHT_LON = [-120.55, -120.0, -119.7, -119.3, -118.85, -118.6, -118.4, -118.1, -117.6, -117.2, -117.4, -121.5, -120.7, -121.5]
+# Counter-clockwise non-convex ring along the North American west coast from Baja California to
+# Vancouver Island, about 300 km wide, with a notch cut into its offshore edge off Oregon so the
+# polygon is not convex. Spans several MODIS-Aqua swaths; queried with a daytime window only.
+COAST_LAT = [27.0, 30.0, 32.5, 34.4, 36.5, 38.5, 40.5, 42.5, 44.5, 46.5, 48.5, 50.0,
+             50.0, 48.0, 46.0, 44.5, 43.0, 42.0, 40.0, 37.5, 35.0, 32.5, 30.0, 27.0]
+COAST_LON = [-112.5, -115.5, -117.0, -119.0, -121.5, -122.5, -124.0, -124.3, -124.0, -124.0, -124.7, -126.0,
+             -130.0, -129.0, -128.0, -125.5, -125.0, -127.5, -127.5, -126.5, -124.5, -121.5, -119.0, -116.0]
+# 2024-06-15 daytime passes over the west coast of North America, UTC.
+COAST_WINDOW = ("2024-06-15T19:00:00Z", "2024-06-15T23:30:00Z")
 REGION_LEVEL, PIXEL_LEVEL = 12, 13
 SHORT_NAME = "MODIS_A-JPL-L2P-v2019.0"
 DAY = ("2024-06-15T00:00:00Z", "2024-06-15T23:59:59Z")
@@ -99,19 +108,22 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
     ap.add_argument("--cache", required=True)
-    ap.add_argument("--region", choices=("rectangle", "bight"), default="rectangle")
+    ap.add_argument("--region", choices=("rectangle", "bight", "coast"), default="rectangle")
     args = ap.parse_args()
-    region_lat, region_lon = (REGION_LAT, REGION_LON) if args.region == "rectangle" else (BIGHT_LAT, BIGHT_LON)
+    region_lat, region_lon = {"rectangle": (REGION_LAT, REGION_LON), "bight": (BIGHT_LAT, BIGHT_LON),
+                              "coast": (COAST_LAT, COAST_LON)}[args.region]
+    start, end = COAST_WINDOW if args.region == "coast" else (None, None)
     cache = Path(args.cache)
     cache.mkdir(parents=True, exist_ok=True)
     stare = schemes.get("stare")
     root = zarr.open_group(open_repo(args.repo, token=edl_token()).readonly_session("main").store, mode="r")
 
     t0 = time.perf_counter()
-    plan = _plan_collection_query(root, region_lat, region_lon, scheme=stare, region_level=REGION_LEVEL)
+    plan = _plan_collection_query(root, region_lat, region_lon, scheme=stare, region_level=REGION_LEVEL,
+                                  start=start, end=end)
     plan_seconds = time.perf_counter() - t0
     result = run_collection_query(root, region_lat, region_lon, scheme=stare, region_level=REGION_LEVEL,
-                                  pixel_level=PIXEL_LEVEL, decode=True)
+                                  pixel_level=PIXEL_LEVEL, decode=True, start=start, end=end)
 
     index = root["collection/index"]
     ids = np.asarray(index["granule_id"][:]).astype(str)
@@ -149,9 +161,16 @@ def main():
     if missed:
         raise RuntimeError(f"exact polygon oracle found {missed} missing observations")
     cmr = cmr_granules() if args.region == "rectangle" else None
+    # Chunks of the granules whose covers were actually intersected: the denominator that shows
+    # what the per-chunk covers prune beyond the granule-level summary.
+    n_chunks_in_candidates = int(sum(mask.size for mask in plan.chunk_masks.values()))
     summary = {
         "region_lat": region_lat, "region_lon": region_lon, "region_level": REGION_LEVEL,
-        "pixel_level": PIXEL_LEVEL, "day": DAY, "n_granules": int(ids.size), "n_chunks_total": n_chunks_total,
+        "pixel_level": PIXEL_LEVEL, "day": DAY, "time_window": [start, end],
+        "n_granules": int(ids.size), "n_chunks_total": n_chunks_total,
+        "n_granules_considered": plan.n_granules_considered,
+        "n_granules_covers_intersected": len(plan.chunk_masks),
+        "n_chunks_in_intersected_granules": n_chunks_in_candidates,
         "n_granules_candidate": len(candidates), "n_chunks_selected": result.n_chunks_selected,
         "selected_chunks": sorted({f"{c.granule_id}|{c.chunk_index}" for c in plan.chunks}),
         "plan_seconds": plan_seconds, "query_seconds": result.query_seconds,
@@ -162,7 +181,7 @@ def main():
         "cmr_granules": cmr, "cmr_not_candidate": sorted(set(cmr) - set(candidates)) if cmr is not None else None,
         "candidate_not_cmr": sorted(set(candidates) - set(cmr)) if cmr is not None else None,
     }
-    suffix = "" if args.region == "rectangle" else "-bight"
+    suffix = {"rectangle": "", "bight": "-bight", "coast": "-coast"}[args.region]
     (cache / f"summary{suffix}.json").write_text(json.dumps(summary, indent=1))
     np.savez_compressed(
         cache / f"observations{suffix}.npz", lat=result.lat, lon=result.lon, sst=result.sea_surface_temperature,

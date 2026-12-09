@@ -5,6 +5,20 @@ tests missed them.
 
 ## Unreleased
 
+### Collection build
+
+#### Added
+- `build_collection_store(..., workers=N)` and `--workers N` on `collection-build` and
+  `measure`: up to `N` granules are opened, read and indexed concurrently on threads, each
+  through its own scratch in-memory Icechunk store; writes to the destination stay serial and
+  in granule order, so the store is byte-identical to a `workers=1` build (tested). A profile
+  of one granule (`python -m virtual_swath_index.demo.profile_granule`) showed 21 s of the
+  27.6 s per granule waiting on PO.DAAC and CMR, 6.3 s building covers and 0.2 s writing.
+  Measured on 2024-06-15 granules 1 to 30: 239 s with 8 workers (8.0 s per granule) against
+  27.6 s per granule serial, same query result (2 of 8 chunks, 9,980 observations). The
+  remaining floor is the cover build, which holds the GIL inside `ruststare`.
+- `virtual_swath_index.demo.profile_granule`: wall-clocks the build stages of one granule.
+
 ### Package
 
 #### Changed

@@ -100,6 +100,7 @@ def _collection_build(args) -> int:
         scheme=_scheme(),
         level=args.level,
         dilation_level=args.dilation_level,
+        workers=args.workers,
     )
     print(f"granules: {len(report.granule_ids)}")
     for granule_id, group_path in zip(report.granule_ids, report.group_paths):
@@ -175,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
     cb.add_argument("--start", default=None, help="first UTC granule time")
     cb.add_argument("--end", default=None, help="last UTC granule time")
     cb.add_argument("--limit", type=int, default=None, help="maximum granules")
+    cb.add_argument("--workers", type=int, default=1,
+                    help="granules read and indexed concurrently (writes stay serial and ordered)")
     cb.set_defaults(fn=_collection_build)
     qp = sub.add_parser("query", help="step 3: region query with over-fetch and false-negative check")
     qp.add_argument("--repo", required=True)
