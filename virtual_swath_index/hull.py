@@ -29,11 +29,17 @@ def _normalise(v: np.ndarray) -> np.ndarray:
 
 
 def _tangent_basis(c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(e1, e2) with (e1, e2, c) right-handed, so planar CCW is CCW seen from outside the sphere."""
-    helper = np.zeros(3)
-    helper[np.argmin(np.abs(c))] = 1.0
-    e1 = _normalise(np.cross(helper, c))
-    return e1, np.cross(c, e1)
+    """(e1, e2) with (e1, e2, c) right-handed, so planar CCW is CCW seen from outside the sphere.
+
+    Accepts one unit vector of shape (3,) or a batch of shape (n, 3); the result has the same leading shape.
+    """
+    c = np.asarray(c, dtype=np.float64)
+    batch = c.reshape(-1, 3)
+    helper = np.zeros_like(batch)
+    helper[np.arange(batch.shape[0]), np.argmin(np.abs(batch), axis=1)] = 1.0
+    e1 = _normalise(np.cross(helper, batch))
+    e2 = np.cross(batch, e1)
+    return e1.reshape(c.shape), e2.reshape(c.shape)
 
 
 def project(xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -107,22 +113,31 @@ def convex_hull_2d(xy: np.ndarray, rel_eps: float = 1e-9) -> np.ndarray:
 
 
 def disc_polygon(v: np.ndarray, radius: float, k: int = 8) -> np.ndarray:
-    """Regular CCW k-gon about unit vector `v` with angular circumradius `radius` (0 < radius < pi/2)."""
+    """Regular CCW k-gon about unit vector `v` with angular circumradius `radius` (0 < radius < pi/2).
+
+    `v` of shape (3,) gives a (k, 3) ring; a batch of shape (n, 3) gives the n rings concatenated, (n * k, 3),
+    in input order.
+    """
     if not 0.0 < radius < math.pi / 2:
         raise HullError(f"disc polygon radius {radius} out of (0, pi/2)")
-    v = np.asarray(v, dtype=np.float64)
+    v = np.asarray(v, dtype=np.float64).reshape(-1, 3)
     e1, e2 = _tangent_basis(v)
     theta = np.arange(k) * (2 * math.pi / k)
-    rim = np.cos(theta)[:, None] * e1[None, :] + np.sin(theta)[:, None] * e2[None, :]
-    return math.cos(radius) * v[None, :] + math.sin(radius) * rim
+    rim = np.cos(theta)[None, :, None] * e1[:, None, :] + np.sin(theta)[None, :, None] * e2[:, None, :]
+    return (math.cos(radius) * v[:, None, :] + math.sin(radius) * rim).reshape(-1, 3)
 
 
 def _dedupe_ring(ring: np.ndarray, min_sep: float = 1e-9) -> np.ndarray:
+    """Drop vertices closer than `min_sep` radians to the previous kept vertex, then the last if it meets the first.
+
+    Sequential by definition (each test is against the last *kept* vertex), but the ring here has at most a few
+    hundred vertices, so the loop is cheap. Angles come from one batched dot product rather than per-pair arccos.
+    """
     keep = [0]
     for i in range(1, ring.shape[0]):
-        if np.arccos(np.clip(ring[i] @ ring[keep[-1]], -1.0, 1.0)) >= min_sep:
+        if np.arccos(min(1.0, max(-1.0, float(ring[i] @ ring[keep[-1]])))) >= min_sep:
             keep.append(i)
-    if len(keep) > 1 and np.arccos(np.clip(ring[keep[-1]] @ ring[keep[0]], -1.0, 1.0)) < min_sep:
+    if len(keep) > 1 and np.arccos(min(1.0, max(-1.0, float(ring[keep[-1]] @ ring[keep[0]])))) < min_sep:
         keep.pop()
     return ring[keep]
 
@@ -139,7 +154,7 @@ def dilated_hull_ring(xyz: np.ndarray, delta: float, k: int = 8) -> np.ndarray:
     xyz = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
     c, e1, e2, xy = project(xyz)
     radius = delta / math.cos(math.pi / k)
-    grown = np.concatenate([disc_polygon(v, radius, k) for v in unproject(c, e1, e2, convex_hull_2d(xy))])
+    grown = disc_polygon(unproject(c, e1, e2, convex_hull_2d(xy)), radius, k)
     c2, f1, f2, xy2 = project(grown)
     ring = _dedupe_ring(unproject(c2, f1, f2, convex_hull_2d(xy2)))
     if ring.shape[0] < 3:
