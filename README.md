@@ -153,7 +153,7 @@ The STARE backend requires the separately licensed
 (`GPL-2.0-only`). The MIT license does not relicense those bindings or remove
 GPL obligations that may apply to an integrated distribution.
 Use RustSTARE commit
-[`b735d8b`](https://github.com/SpatioTemporal/RustSTARE/commit/b735d8b) or later
+[`d9abd73`](https://github.com/SpatioTemporal/RustSTARE/commit/d9abd73) or later (the figure script needs its `sid_vertices`)
 for non-convex polygon covers and their validation.
 
 ```bash
