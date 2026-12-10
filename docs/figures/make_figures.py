@@ -21,7 +21,7 @@ import zarr
 from matplotlib.colors import ListedColormap
 from matplotlib.patches import Patch
 
-from virtual_swath_index import schemes, spans
+from virtual_swath_index import hull, schemes, spans
 from virtual_swath_index.collection import ARR
 from virtual_swath_index.covers import ChunkCovers
 from virtual_swath_index.demo.store import open_repo
@@ -52,14 +52,70 @@ def show(ax, mask, extent, colour, alpha=1.0, zorder=2):
     ax.imshow(rgba, extent=extent, origin="lower", transform=PC, zorder=zorder, interpolation="nearest")
 
 
-def cell_edges(lon, lat, level):
-    """Raster of boundaries between level-`level` cells: makes the triangular mesh visible."""
-    # A SID keeps the full-precision location; the start of its span identifies the level-`level` cell.
-    cells = stare.spans(stare.cells(lat, lon, level))[:, 0].reshape(lat.shape)
-    edge = np.zeros(cells.shape, dtype=bool)
-    edge[:, :-1] |= cells[:, :-1] != cells[:, 1:]
-    edge[:-1, :] |= cells[:-1, :] != cells[1:, :]
-    return edge
+def span_trixels(cover, max_level=27):
+    """Decompose stored intervals into the maximal aligned trixels they contain.
+
+    A level-L trixel occupies 2**(59 - 2L) consecutive positions, aligned to that width. Adjacent trixels are
+    stored merged into one interval, so the walk below takes, from each interval start, the largest aligned trixel
+    that fits, and repeats. Returns the trixel SIDs (position with level bits) and their levels.
+    """
+    sids, levels = [], []
+    for lo, hi in cover.tolist():
+        pos = int(lo)
+        end = int(hi)
+        while pos <= end:
+            for level in range(0, max_level + 1):
+                width = 1 << (59 - 2 * level)
+                if pos % width == 0 and pos + width - 1 <= end:
+                    break
+            else:
+                raise ValueError(f"interval [{lo}, {hi}] is not a union of aligned trixels")
+            sids.append(pos | level)
+            levels.append(level)
+            pos += width
+    return np.asarray(sids, dtype=np.uint64), np.asarray(levels, dtype=int)
+
+
+def draw_cover(ax, cover, facecolor, edgecolor=INK, alpha=0.5, linewidth=0.35, zorder=3, extent=None):
+    """Draw a stored cover as the trixels it is: large parents inside, small ones along the edge.
+
+    This is what the index holds. A rasterised mesh at one level, which this function replaced, misrepresents a
+    multi-resolution cover as a uniform grid of fine cells.
+    """
+    import ruststare
+    from matplotlib.collections import PolyCollection
+
+    sids, levels = span_trixels(cover)
+    verts = ruststare.sid_vertices(np.ascontiguousarray(sids)).reshape(-1, 3, 2)  # (n, 3, [lat, lon])
+    lonlat = verts[:, :, ::-1].copy()
+    # Longitude from ruststare is in [0, 360); fold into [-180, 180) for the map.
+    lonlat[:, :, 0] = np.where(lonlat[:, :, 0] >= 180, lonlat[:, :, 0] - 360, lonlat[:, :, 0])
+    if extent is not None:
+        lon0, lon1, lat0, lat1 = extent
+        keep = ((lonlat[:, :, 0].max(1) >= lon0 - 5) & (lonlat[:, :, 0].min(1) <= lon1 + 5)
+                & (lonlat[:, :, 1].max(1) >= lat0 - 5) & (lonlat[:, :, 1].min(1) <= lat1 + 5))
+        lonlat, levels = lonlat[keep], levels[keep]
+    # Trixel edges are great-circle arcs. Densify each edge on the sphere (slerp) so large trixels are drawn
+    # curved in the map projection instead of as straight chords in longitude-latitude.
+    xyz = hull.unit_vectors(lonlat[:, :, 1], lonlat[:, :, 0])  # (n, 3, 3)
+    t = np.linspace(0.0, 1.0, 9, endpoint=False)
+    pieces = []
+    for i in range(3):
+        a, b = xyz[:, i, :], xyz[:, (i + 1) % 3, :]
+        omega = np.arccos(np.clip(np.sum(a * b, axis=1), -1.0, 1.0))[:, None, None]
+        so = np.sin(omega)
+        w_a = np.where(so > 1e-12, np.sin((1 - t)[None, :, None] * omega) / so, (1 - t)[None, :, None])
+        w_b = np.where(so > 1e-12, np.sin(t[None, :, None] * omega) / so, t[None, :, None])
+        pieces.append(w_a * a[:, None, :] + w_b * b[:, None, :])
+    dense = np.concatenate(pieces, axis=1)  # (n, 27, 3)
+    dlat, dlon = hull.to_latlon(dense)
+    # Keep each ring on one side of the antimeridian relative to its first vertex.
+    dlon = dlon + 360.0 * ((dlon - dlon[:, :1]) < -180) - 360.0 * ((dlon - dlon[:, :1]) > 180)
+    rings = np.stack((dlon, dlat), axis=2)
+    pc = PolyCollection(rings, facecolors=facecolor, edgecolors=edgecolor, linewidths=linewidth, alpha=alpha,
+                        transform=PC, zorder=zorder)
+    ax.add_collection(pc)
+    return int(levels.min()), int(levels.max())
 
 
 def land(ax, scale="110m"):
@@ -159,10 +215,8 @@ def fig_cover(root, s, obs):
     ax = fig.add_axes([0.055, 0.11, 0.42, 0.76], projection=ccrs.PlateCarree())
     ax.set_extent(wide, crs=PC)
     land(ax, "50m")
-    lon, lat = grid(*wide, 0.02)
-    cells = stare.spans(stare.cells(lat, lon, 20))
     for k, colour in enumerate(CHUNK_COLOURS):
-        show(ax, member(covers.chunk(k), cells, lon.shape), wide, colour, 0.55)
+        draw_cover(ax, covers.chunk(k), colour, alpha=0.5, linewidth=0.3, extent=wide)
         ax.plot(outlines[k][1], outlines[k][0], color=INK, linewidth=1.3, transform=PC, zorder=6)
         ax.text(np.percentile(outlines[k][1], 22), outlines[k][0].mean(), f"chunk {k}", ha="center",
                 va="center", fontsize=14, fontweight="bold", color=INK, transform=PC, zorder=7)
@@ -176,21 +230,13 @@ def fig_cover(root, s, obs):
     zoom = (corner_lon - 0.9, corner_lon + 1.3, corner_lat - 0.75, corner_lat + 0.75)
     ax2 = fig.add_axes([0.545, 0.11, 0.42, 0.76], projection=ccrs.PlateCarree())
     ax2.set_extent(zoom, crs=PC)
-    lon, lat = grid(*zoom, 0.002)
-    cells = stare.spans(stare.cells(lat, lon, 22))
-    region = stare.region_cover(np.array(s["region_lat"]), np.array(s["region_lon"]), s["region_level"])
-    in_region = member(region, cells, lon.shape)
+    region = stare.query_cover(np.array(s["region_lat"]), np.array(s["region_lon"]), s["region_level"])
     level = covers.meta.cover["level"]
-    mesh = cell_edges(lon, lat, level)
-    in_any = np.zeros(lon.shape, dtype=bool)
+    chunk_levels = {}
     for k, colour in enumerate(CHUNK_COLOURS):
-        m = member(covers.chunk(k), cells, lon.shape)
-        show(ax2, m, zoom, colour, 0.5)
-        in_any |= m
+        chunk_levels[k] = draw_cover(ax2, covers.chunk(k), colour, alpha=0.5, linewidth=0.6, extent=zoom)
         ax2.plot(outlines[k][1], outlines[k][0], color=INK, linewidth=2, transform=PC, zorder=6)
-    show(ax2, mesh & in_any, zoom, INK, 0.45, zorder=3)
-    show(ax2, in_region, zoom, HOT, 0.6, zorder=4)
-    show(ax2, cell_edges(lon, lat, s["region_level"]) & in_region, zoom, "#7a1f0a", 0.55, zorder=5)
+    region_levels = draw_cover(ax2, region, HOT, edgecolor="#7a1f0a", alpha=0.6, linewidth=0.5, zorder=4, extent=zoom)
     ring(ax2, s, color="white", linewidth=2.5, zorder=8)
     ax2.set_title("Zoom: cover cells of two chunks and of the region", pad=10)
     gl = ax2.gridlines(draw_labels=True, linewidth=0.3, color=GREY, x_inline=False, y_inline=False,
@@ -199,14 +245,18 @@ def fig_cover(root, s, obs):
     ax.plot([zoom[0], zoom[1], zoom[1], zoom[0], zoom[0]], [zoom[2], zoom[2], zoom[3], zoom[3], zoom[2]],
             color=INK, linewidth=1.2, linestyle="--", transform=PC, zorder=9)
     ax2.legend(handles=[
-        Patch(facecolor=CHUNK_COLOURS[int(k_sel)], alpha=0.6, label=f"cover of chunk {k_sel} (level {level} cells)"),
-        Patch(facecolor=CHUNK_COLOURS[2], alpha=0.6, label=f"cover of chunk 2 (level {level} cells)"),
-        Patch(facecolor=HOT, alpha=0.7, label=f"cover of the query region (level {s['region_level']} cells)"),
+        Patch(facecolor=CHUNK_COLOURS[int(k_sel)], alpha=0.6,
+              label=f"cover of chunk {k_sel}: trixels of levels {chunk_levels[int(k_sel)][0]} to {chunk_levels[int(k_sel)][1]}"),
+        Patch(facecolor=CHUNK_COLOURS[2], alpha=0.6,
+              label=f"cover of chunk 2: trixels of levels {chunk_levels[2][0]} to {chunk_levels[2][1]}"),
+        Patch(facecolor=HOT, alpha=0.7,
+              label=f"cover of the query region: trixels of levels {region_levels[0]} to {region_levels[1]}"),
         Patch(facecolor="none", edgecolor=INK, linewidth=2, label="true chunk footprint"),
     ], loc="upper left", fontsize=12, framealpha=0.95)
-    fig.text(0.5, 0.025, "Black outlines: true pixel footprint of each chunk. Colour: its stored cover, a superset "
-             "made of triangular STARE cells (covers of neighbours overlap).\nEach cover is stored as sorted integer intervals, so "
-             "\"does this chunk touch the region?\" is an interval comparison, not geometry.", ha="center", fontsize=12, color="#41566b")
+    fig.text(0.5, 0.025, "Black outlines: true pixel footprint of each chunk. Colour: its stored cover, drawn as the STARE "
+             "trixels it holds,\nlarge ones inside and small ones only along the edge (covers of neighbours overlap). "
+             "Each trixel is one integer interval,\nso \"does this chunk touch the region?\" is an interval comparison, "
+             "not geometry.", ha="center", fontsize=12, color="#41566b")
     fig.savefig(OUT / "showcase-chunk-covers.png", facecolor="white")
     plt.close(fig)
 
@@ -289,6 +339,82 @@ def fig_coastline(s, obs):
     plt.close(fig)
 
 
+def fig_coast(root, s, obs):
+    """The multi-granule query: chunk pruning inside surviving granules (left) and the observations (right)."""
+    lat, lon, sst = obs["lat"], obs["lon"], obs["sst"]
+    granule = obs["granule"].astype(str)
+    quality = obs["quality"].astype(float)
+    good = quality >= 4
+    candidates = sorted(s["per_granule"])
+    selected = {}
+    for key in s["selected_chunks"]:
+        gid, k = key.split("|")
+        selected.setdefault(gid, set()).add(int(k))
+    lo, hi = np.percentile(sst[good] - 273.15, [2, 98])
+
+    fig = plt.figure(figsize=(16, 9))
+    fig.suptitle("A query across granules: the covers prune chunks inside the granules that survive",
+                 fontsize=22, fontweight="bold", y=0.965)
+
+    # Left: one small panel per candidate granule, in array coordinates (what the chunk grid looks like to storage).
+    n = len(candidates)
+    panel_h = 0.70 / n
+    for i, gid in enumerate(candidates):
+        group = root[str(f"granules/{gid}")]
+        covers = ChunkCovers.open(group, ARR)
+        rows, cols = covers.meta.chunks_per_axis()[-2:]
+        ax = fig.add_axes([0.05, 0.86 - (i + 1) * panel_h + 0.02, 0.19, panel_h - 0.045])
+        for k in range(covers.meta.n_chunks()):
+            r, c = divmod(k, cols)
+            hit = k in selected.get(gid, set())
+            ax.add_patch(plt.Rectangle((c, rows - 1 - r), 1, 1, facecolor=HOT if hit else "#dfe4ea",
+                                       edgecolor=INK, linewidth=1.2))
+            ax.text(c + 0.5, rows - 1 - r + 0.5, "read" if hit else "skipped", ha="center", va="center",
+                    fontsize=11, fontweight="bold" if hit else "normal", color="white" if hit else "#41566b")
+        ax.set_xlim(0, cols)
+        ax.set_ylim(0, rows)
+        ax.set_aspect("equal")
+        ax.axis("off")
+        kept = len(selected.get(gid, ()))
+        ax.set_title(f"{gid[8:10]}:{gid[10:12]} UTC granule: {kept} of {covers.meta.n_chunks()} chunks",
+                     fontsize=12, loc="left", pad=4)
+    fig.text(0.145, 0.885, "Candidate granules, in array coordinates", ha="center", fontsize=14, fontweight="bold")
+
+    # Right: the observations on the map, with the swath footprints of the read chunks.
+    extent = (min(s["region_lon"]) - 1.5, max(s["region_lon"]) + 1.5,
+              min(s["region_lat"]) - 1.0, max(s["region_lat"]) + 1.0)
+    ax = fig.add_axes([0.30, 0.10, 0.56, 0.80], projection=ccrs.PlateCarree())
+    ax.set_extent(extent, crs=PC)
+    land(ax, "50m")
+    ax.scatter(lon[~good], lat[~good], s=0.5, color="#c9d1d9", transform=PC, zorder=2, rasterized=True, linewidths=0)
+    sc = ax.scatter(lon[good], lat[good], c=sst[good] - 273.15, s=0.7, cmap="turbo", vmin=lo, vmax=hi,
+                    transform=PC, zorder=3, rasterized=True, linewidths=0)
+    for gid, ks in selected.items():
+        for k in ks:
+            o = obs[f"outline|{gid}|{k}"]
+            ax.plot(o[1], o[0], color=INK, linewidth=0.9, linestyle="--", transform=PC, zorder=5)
+    ring(ax, s, color=INK, linewidth=2.2, zorder=8)
+    contributing = sorted({g for g in set(granule)})
+    times = ", ".join(f"{g[8:10]}:{g[10:12]}" for g in contributing)
+    ax.set_title(f"{s['observations_returned']:,} observations from {len(contributing)} granules ({times} UTC)",
+                 fontsize=14)
+    gl = ax.gridlines(draw_labels=True, linewidth=0.3, color=GREY, x_inline=False, y_inline=False)
+    gl.top_labels = gl.right_labels = False
+    cax = fig.add_axes([0.89, 0.25, 0.015, 0.5])
+    fig.colorbar(sc, cax=cax, label="sea surface temperature (°C)")
+    sel_mb = sum(s["selected_stored_bytes"].values()) / 1e6
+    fig.text(0.5, 0.025,
+             f"Daytime window {s['time_window'][0][11:16]} to {s['time_window'][1][11:16]} UTC. "
+             f"Time bounds keep {s['n_granules_considered']} of {s['n_granules']} granules; "
+             f"chunk covers keep {s['n_chunks_selected']} of their {s['n_chunks_in_intersected_granules']} chunks "
+             f"({sel_mb:.1f} MB read).\nAn exact-polygon check over all candidate granules found "
+             f"{s['exact_polygon_expected']:,} observations inside and {s['exact_polygon_missed']} missed. "
+             "Dashed: footprints of the chunks read. Colour: quality 4 to 5; grey: lower.",
+             ha="center", fontsize=12, color="#41566b")
+    fig.savefig(OUT / "showcase-coast.png", facecolor="white")
+    plt.close(fig)
+
+
 def fig_payoff(s):
     selected, total = s["selected_stored_bytes"], s["total_stored_bytes"]
     sel_b, tot_b = sum(selected.values()), sum(total.values())
@@ -335,7 +461,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
     ap.add_argument("--cache", required=True)
-    ap.add_argument("--only", nargs="*", default=["day", "index", "cover", "result", "payoff"])
+    ap.add_argument("--only", nargs="*", default=["day", "index", "cover", "result", "payoff", "coastline", "coast"])
     args = ap.parse_args()
     s = json.loads((Path(args.cache) / "summary.json").read_text())
     obs = np.load(Path(args.cache) / "observations.npz", allow_pickle=True)
@@ -354,6 +480,10 @@ def main():
         bight = json.loads((Path(args.cache) / "summary-bight.json").read_text())
         bight_obs = np.load(Path(args.cache) / "observations-bight.npz", allow_pickle=True)
         fig_coastline(bight, bight_obs)
+    if "coast" in args.only:
+        coast = json.loads((Path(args.cache) / "summary-coast.json").read_text())
+        coast_obs = np.load(Path(args.cache) / "observations-coast.npz", allow_pickle=True)
+        fig_coast(root, coast, coast_obs)
 
 
 if __name__ == "__main__":
