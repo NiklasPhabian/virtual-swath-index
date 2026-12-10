@@ -1,27 +1,26 @@
 
-*.db
-.venv/
-__pycache__/
-*.egg-info/
-.hypothesis/
-
-# Local-only project management and agent material: deliberately not published.
-AGENTS.md
-CLAUDE.md
-GEMINI.md
 .agents/
+AGENTS.md
 .beads/
 .beads-credential-key
 .claude/
+CLAUDE.md
 .codex/
-.dolt/
-.superpowers/
-docs/superpowers/
+*.db
 docs/2026-*.md
+docs/superpowers/
+.dolt/
+*.egg-info/
+figure-cache/
+GEMINI.md
+.hypothesis/
+# Local-only project management and agent material: deliberately not published.
+*.log
+__pycache__/
+sst-*/
 sst-day/
 sst-day-checkpoint/
-figure-cache/
-.venv-setup.log
-*.log
 sst-day-checkpoint.lock
-sst-*/
+.superpowers/
+.venv/
+.venv-setup.log

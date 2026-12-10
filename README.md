@@ -212,16 +212,22 @@ NASA source access needs Earthdata Login as described above.
 Time offsets must be in seconds and have no non-identity `scale_factor` or
 `add_offset`; packed offsets are rejected at build and query time.
 
-For a larger time window, specify all three selection options:
+For a larger time window, specify all three selection options, and use
+`--workers` to read and index several granules at once:
 
 ```bash
-.venv/bin/python -m virtual_swath_index.demo collection-build --repo ./sst-day \
+.venv/bin/python -m virtual_swath_index.demo collection-build --repo ./sst-day --workers 16 \
   --start 2024-06-15T00:00:00Z --end 2024-06-16T00:00:00Z --limit 331
 ```
 
-Granules are opened and closed individually. If any granule is inadmissible
-or a build fails, the entire build fails and no destination is published;
-existing destinations are never overwritten.
+With 16 workers a granule takes about 1.8 s and the day about 10 minutes;
+serially it is about 24 s per granule, almost all of it waiting on NASA's
+servers. Workers read and index granules on threads; writes to the
+destination stay serial and in granule order, so the store is identical to a
+serial build. If any granule is inadmissible or a build fails, the entire
+build fails and no destination is published; existing destinations are never
+overwritten. For an interruptible build use `measure` with `--checkpoint`
+(below).
 
 ## Query the collection
 
@@ -422,20 +428,20 @@ candidate granules and the CMR cross-check, and writes a summary.
 
 Install `.venv/bin/pip install -e ".[demo,xarray,notebook]"` and the RustSTARE
 bindings (see Development), then start `.venv/bin/jupyter notebook` and open
-`notebooks/chunk-covers.ipynb`. Run the shared setup cell, then choose one
-section; there are no mode switches or hidden execution paths:
+`notebooks/chunk-covers.ipynb`. It has two parts and "Run All" works in both
+cases:
 
-- **Live MODIS query:** reruns the collection query against an Icechunk store
-  built with `collection-build` above. Edit `collection_path` in the live
-  section (default `../sst-collection`, relative to the notebook's directory).
-  Reading the NASA data needs Earthdata credentials (`~/.netrc` or
-  `EARTHDATA_USERNAME`/`EARTHDATA_PASSWORD`) set outside the notebook. The
-  notebook figure shows the 9,980 observations of the recorded query: SST
-  decoded to kelvin, with pixels outside the product's valid range drawn grey
-  and no quality screening.
-- **Synthetic walkthrough:** a synthetic swath with local stores, no network
-  and no credentials. Skip the live cells and run this section directly.
+- **Part 1, a real query in three calls:** `open_day('../sst-day')`,
+  `query_region(day, lat, lon, start=..., end=...)` and `show(report)`, from
+  `virtual_swath_index.demo.notebook`. It runs the coastline query against a
+  one-day collection built as above and prints the three pruning layers
+  (granules by the collection index, chunks by the covers, observations) with
+  the bytes read. If `../sst-day` is absent, Part 1 is skipped. Reading the
+  NASA data needs Earthdata credentials (`~/.netrc` or
+  `EARTHDATA_USERNAME`/`EARTHDATA_PASSWORD`) set outside the notebook.
+- **Part 2, the mechanism on synthetic data:** what a cover is, why a chunk
+  is not a rectangle on the map, and what smaller chunks buy. No network, no
+  credentials.
 
-Run the cells you want manually; "Run All" is not expected to work without the
-live prerequisites. The notebook is stored without outputs; the figure is
-a static image from the recorded run.
+The notebook is committed with the outputs of a run against the 2026-12-10
+collection.

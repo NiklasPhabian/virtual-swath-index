@@ -19,6 +19,25 @@ tests missed them.
   remaining floor was the cover build; see the hull entry below.
 - `virtual_swath_index.demo.profile_granule`: wall-clocks the build stages of one granule.
 
+### Dissemination
+
+#### Changed
+- The headline query is now a non-convex coastline polygon with a daytime window that spans four
+  granules: the collection index keeps 4 of 331 granules, the covers keep 5 of their 16 chunks,
+  478,271 observations, 0 missed by the exact-polygon oracle, same four granules as CMR. The
+  rectangle stays as the CMR cross-check and is described as checking the granule layer only.
+  Every document (README, walkthrough, slides, Pages index, technical note, evidence record) names
+  the three pruning layers and says the chunk layer is the new part.
+- The cover figure draws stored intervals as the trixels they hold (levels 4 to 10 inside a chunk
+  cover), via new `ruststare.sid_vertices` and `sid_levels`; it had painted a uniform level-10 mesh.
+  New `showcase-coast.png` shows per-granule chunk selection in array coordinates beside the map.
+- The notebook is restructured around three calls from the new `virtual_swath_index.demo.notebook`
+  module (`open_day`, `query_region`, `show`), with the synthetic mechanism as Part 2, and is
+  committed with outputs from a run against the 2026-12-10 collection.
+- Documented the hemisphere limits where they belong: a query polygon must span less than 180
+  degrees; the hull cover refuses a chunk wider than a hemisphere, so orbit-long chunks need a
+  cell-based cover strategy that is not implemented.
+
 ### Hull covers
 
 #### Fixed
