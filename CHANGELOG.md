@@ -16,8 +16,23 @@ tests missed them.
   27.6 s per granule waiting on PO.DAAC and CMR, 6.3 s building covers and 0.2 s writing.
   Measured on 2024-06-15 granules 1 to 30: 239 s with 8 workers (8.0 s per granule) against
   27.6 s per granule serial, same query result (2 of 8 chunks, 9,980 observations). The
-  remaining floor is the cover build, which holds the GIL inside `ruststare`.
+  remaining floor was the cover build; see the hull entry below.
 - `virtual_swath_index.demo.profile_granule`: wall-clocks the build stages of one granule.
+
+### Hull covers
+
+#### Fixed
+- `convex_hull_2d` ran Andrew's monotone chain, a per-point Python loop, over every valid pixel
+  of a chunk whenever one boundary pixel was fill, which is every edge chunk of a real MODIS
+  granule: about 700,000 points and 6.4 s per granule, 9.3 s of a 9.5 s cover build in one
+  profile. STARE's own cover call was 0.12 s. An Akl-Toussaint pre-filter now keeps only points
+  outside the polygon of extremes in 32 directions (one matrix product), which cannot drop a hull
+  vertex; the chain then runs on a few thousand candidates. `disc_polygon` and `_tangent_basis`
+  are batched over hull vertices. Covers rebuilt for six random granules of the one-day
+  collection are byte-identical to the stored ones; mean build 0.42 s per granule. With 16
+  workers, 30 granules built in 53 s (1.8 s per granule) against 27.6 s per granule serial.
+  Found by profiling a real granule after a synthetic one (clean boundary, no fill) had hidden
+  the fallback path.
 
 ### Package
 

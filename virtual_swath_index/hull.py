@@ -62,10 +62,34 @@ def unproject(c: np.ndarray, e1: np.ndarray, e2: np.ndarray, xy: np.ndarray) -> 
     return _normalise(c[None, :] + xy[:, :1] * e1[None, :] + xy[:, 1:] * e2[None, :])
 
 
+def _hull_candidates(pts: np.ndarray, directions: int = 32) -> np.ndarray:
+    """Akl-Toussaint pre-filter: drop points strictly inside the polygon of extremes in `directions` directions.
+
+    Every hull vertex is extreme in some direction, so no hull vertex is dropped; the convex hull of the result
+    equals the convex hull of the input. Vectorised numpy; cuts a chunk of ~700k valid pixels to a few thousand
+    candidates before the sequential monotone chain.
+    """
+    if pts.shape[0] <= 4 * directions:
+        return pts
+    theta = np.arange(directions) * (2 * math.pi / directions)
+    proj = pts @ np.stack((np.cos(theta), np.sin(theta)))  # (n, directions)
+    extremes = pts[np.unique(np.argmax(proj, axis=0))]
+    # The polygon of extremes, in angular order about its centroid, is convex: a point is inside when it is on
+    # the left of every CCW edge.
+    centre = extremes.mean(axis=0)
+    order = np.argsort(np.arctan2(extremes[:, 1] - centre[1], extremes[:, 0] - centre[0]))
+    poly = extremes[order]
+    a, b = poly, np.roll(poly, -1, axis=0)
+    edge = b - a
+    rel = pts[:, None, :] - a[None, :, :]
+    inside = (edge[None, :, 0] * rel[:, :, 1] - edge[None, :, 1] * rel[:, :, 0] > 0).all(axis=1)
+    return pts[~inside]
+
+
 def convex_hull_2d(xy: np.ndarray, rel_eps: float = 1e-9) -> np.ndarray:
     """Andrew's monotone chain on exact turns, CCW; a post-pass then drops vertices whose height above the
     chord of their neighbours is at most `rel_eps` times the point-set extent."""
-    pts = np.unique(np.asarray(xy, dtype=np.float64).reshape(-1, 2), axis=0)
+    pts = np.unique(_hull_candidates(np.asarray(xy, dtype=np.float64).reshape(-1, 2)), axis=0)
     if pts.shape[0] == 1:
         return pts
     scale = max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1])), 1e-300)
