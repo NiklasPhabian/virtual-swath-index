@@ -109,7 +109,7 @@ def open_day(path: str | Path) -> Collection:
 
 
 def query_region(collection: Collection, lat, lon, *, start: str | None = None, end: str | None = None,
-                 quality_at_least: int | None = 4) -> QueryReport:
+                 quality_at_least: int | None = None) -> QueryReport:
     """Select chunks by cover and time bounds, read them, and keep the pixels inside the polygon.
 
     `lat`, `lon`: vertices of a simple spherical polygon (either orientation, no holes, under 180 degrees wide).
