@@ -31,7 +31,10 @@
     <h1>Find the swath chunks that matter.</h1>
     <p class="intro">Query satellite observations by place and time without rewriting the archive.
       Virtual references locate the original bytes; companion spatial covers and time bounds
-      identify the chunks that may contain matching observations.</p>
+      identify the chunks that may contain matching observations. A query prunes in three layers:
+      a collection index drops granules, per-chunk STARE covers drop chunks inside the granules
+      that survive, and STARE cells drop pixels inside the chunks that were read. The middle
+      layer is what this prototype adds.</p>
     <nav aria-label="Project resources">
       <a class="primary" href="slides.html">View the slides</a>
       <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/notebooks/chunk-covers.ipynb">Explore the notebook</a>
@@ -40,19 +43,22 @@
   </header>
   <main>
     <figure>
-      <a href="images/showcase-selection.png" aria-label="Open the full-size selection map">
-        <img src="images/showcase-selection.png" width="1600" height="900" alt="World map of one day of MODIS-Aqua swath granules. For a small region off California the spatial index keeps 3 of 331 granules and 3 of 1,324 chunks.">
+      <a href="images/showcase-coast.png" aria-label="Open the full-size coast query figure">
+        <img src="images/showcase-coast.png" width="1600" height="900" alt="Left: four small grids, one per candidate granule, each with four chunks marked read or skipped; five are read. Right: sea surface temperature along the west coast of North America inside a non-convex polygon from Baja California to Vancouver Island.">
       </a>
       <figcaption>One day of MODIS-Aqua sea surface temperature: 331 granules, 1,324 chunks, 6.8 GB. For a
-        region off Santa Barbara, with no time filter, the index keeps 3 chunks (14.6 MB) using metadata
-        alone. Outlines are the real stored covers.</figcaption>
+        coastline polygon from Baja California to Vancouver Island and a daytime window, the collection
+        index keeps 4 granules and the chunk covers keep 5 of their 16 chunks (24.4 MB), from metadata
+        alone. 478,271 observations come back; an exact-polygon check over the four granules found
+        none missed. All of them are from one pass, 22:10 to 22:21 UTC, so the field is continuous.</figcaption>
     </figure>
     <figure>
-      <a href="images/showcase-result.png" aria-label="Open the full-size result map">
-        <img src="images/showcase-result.png" width="1600" height="900" alt="Sea surface temperature observations returned for the region from two satellite passes.">
+      <a href="images/showcase-chunk-covers.png" aria-label="Open the full-size chunk-cover figure">
+        <img src="images/showcase-chunk-covers.png" width="1600" height="900" alt="Left: one granule split into four chunks, each shaded with its STARE cover drawn as triangles of mixed sizes. Right: zoom on the boundary between two chunk covers and the finer cover of a query region.">
       </a>
-      <figcaption>The 176,930 observations returned. An independent exact-polygon check on the candidate
-        granules found none missed.</figcaption>
+      <figcaption>The index itself: one STARE cover per physical chunk, drawn as the trixels it stores, large
+        inside and small along the edge, about 300 integer intervals per chunk. "Does this chunk touch the
+        region?" is an interval comparison.</figcaption>
     </figure>
     <div class="reading">
       <section>
@@ -62,10 +68,21 @@
       </section>
       <section>
         <h2>The evidence</h2>
-        <p>A recorded space-only query over one day selected 3 of 331 granules and 3 of 1,324
-          chunks, and returned 176,930 observations. An independent spherical-polygon oracle on the
-          candidate granules found zero misses, and NASA CMR names the same three granules.
+        <p>Three recorded queries over one day, each checked by an exact spherical-polygon oracle over its
+          candidate granules with zero misses. A coastline polygon with a daytime window kept 4 of 331
+          granules and 5 of their 16 chunks (478,271 observations). A rectangle with no time filter kept
+          3 granules and 3 of their 12 chunks (176,930 observations); NASA CMR's polygon search names the
+          same three granules, which checks the granule layer but says nothing about the chunk layer that
+          CMR does not have. A non-convex bay inside one swath kept the same chunks as the rectangle and
+          63,023 observations.
           <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md">Parameters, reproduction and caveats</a>.</p>
+      </section>
+      <section>
+        <h2>The build</h2>
+        <p>Indexing one granule means reading its geolocation once from NASA and covering each chunk.
+          Serially that was 23.6 s per granule, 2.2 hours for a day, almost all of it waiting on the
+          network. Reading granules on 16 threads and pre-filtering the convex hull brought it to 1.8 s
+          per granule, about 10 minutes per day, with byte-identical covers.</p>
       </section>
       <section>
         <h2>The design</h2>
@@ -75,7 +92,9 @@
     </div>
   </main>
   <footer>
-    Current implementation: MODIS SST collection layout, STARE backend, Icechunk storage.
+    Current implementation: MODIS SST collection layout, STARE backend, Icechunk storage. The hull cover
+    needs each chunk to be a compact patch of swath; orbit-long chunks (along-track lidar, full-orbit files)
+    need a cell-based cover that is not built yet.
     Explicit xarray <code>subset(...)</code> plans indexed reads; ordinary
     <code>.sel()</code> and <code>.where()</code> do not use the index.
   </footer>

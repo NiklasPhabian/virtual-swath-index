@@ -58,16 +58,39 @@ shows the complete setup and how to select matches.
 
 The headline measurement is a space-only query over one day of MODIS-Aqua
 sea surface temperature: 331 granules, 1,324 chunks, 6.8 GB of stored chunks.
-For a convex region off Santa Barbara, California, with no time filter, the
-index kept **3 granules and 3 chunks** using metadata alone, and the query
-returned **176,930** observations. An independent spherical-polygon oracle
-read the three candidate granules in full and expected **174,429**
-exact-polygon observations, with **zero misses**. The oracle did not read the
-other 328 granules; NASA CMR's polygon search independently names the same
-three. The selected chunks hold **14.6 MB**, 0.2% of the day, and 86% of that
-is latitude and longitude rather than measurements.
+
+The query that shows the chunk layer is a non-convex coastline polygon from
+Baja California to Vancouver Island with a daytime window (19:00 to 23:30
+UTC). The collection index kept **4 granules** of 331 by their time bounds and
+spatial summaries; the chunk covers then kept **5 of those granules' 16
+chunks**, one each in three granules and two in the fourth. The query returned
+**478,271** observations. An independent spherical-polygon oracle read the
+four candidate granules in full and expected **473,817**, with **zero
+misses**; NASA CMR's polygon search names the same four granules. The selected
+chunks hold **24.4 MB**, 0.4% of the day, 86% of it latitude and longitude.
+Every returned observation comes from one pass (22:10 to 22:21 UTC); a wider
+window would admit the night passes and show the skin-temperature difference
+between passes hours apart where swaths meet, which is a property of the
+observations that a per-observation query exposes rather than averages away.
+
+![Per-granule chunk selection in array coordinates beside the observations on a map](images/showcase-coast.png)
+
+The granule layer is cross-checked by a second query: a convex rectangle off
+Santa Barbara, California, with no time filter. The index kept **3 granules
+and 3 of their 12 chunks**, and the query returned **176,930** observations;
+the oracle on the three candidate granules expected **174,429** with **zero
+misses**. NASA CMR's polygon search names the same three granules. That
+agreement checks granule-level rejection; it says nothing about the chunk
+layer, which a granule catalog does not have. The selected chunks hold
+**14.6 MB**, 0.2% of the day.
 
 ![The three kept granules and chunks on a world map of the day's granule covers](images/showcase-selection.png)
+
+Building the index took 23.6 s per granule serially, 21 s of it reading from
+NASA's servers and 6 s computing the convex hull of each chunk's pixels.
+Reading granules on 16 threads and pre-filtering the hull candidates brought
+it to **1.8 s per granule**, about 10 minutes for a day, with byte-identical
+covers.
 
 An earlier, smaller measurement follows. For one MODIS-Aqua sea-surface-temperature query, a three-granule collection
 was queried for an ocean region and a two-minute observation-time window.
@@ -98,8 +121,12 @@ spatial language but attaches it to physical chunks of the unchanged archive
 instead of rewriting or duplicating it.
 
 Queries accept simple spherical polygons with great-circle edges, no holes,
-either orientation, and fitting in one hemisphere. Matching is conservative
-by STARE cell. Open questions that follow directly from the measurement:
+either orientation, spanning less than 180 degrees. Matching is conservative
+by STARE cell. The hull cover strategy assumes each chunk is a compact patch
+of swath and refuses a chunk whose pixels span a hemisphere; products that
+store an orbit or a long track in one chunk (along-track lidar and radar,
+full-orbit files) need a cell-based cover with no such limit, which the
+convention allows but the builder does not implement. Open questions that follow directly from the measurement:
 query planning still opens every granule's metadata before pruning, and most
 bytes read are geolocation. Storing one STARE
 identifier per pixel instead was tried and was not smaller than the

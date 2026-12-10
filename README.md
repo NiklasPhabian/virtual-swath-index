@@ -12,17 +12,35 @@ carries a sorted set of `[lo, hi]` intervals on a Discrete Global Grid System
 (DGGS) curve, plus observation-time bounds; a region-and-time query intersects
 these and reads only the source chunks that can contain matches.
 
-![World map of one day of MODIS-Aqua swath granules. For a small region off California the spatial index keeps 3 of 331 granules and 3 of 1,324 chunks.](docs/images/showcase-selection.png)
+A query prunes in three layers: a collection index drops granules, per-chunk
+STARE covers drop chunks inside the granules that survive, and STARE cells
+drop pixels inside the chunks that were read. Pixel selection by STARE cell
+is not new; the middle layer, a cover on each physical chunk of an unchanged
+archive, is what this prototype adds.
+
+![World map of one day of MODIS-Aqua swath granules. For a small region off California the spatial index keeps 3 of 331 granules and 3 of their 12 chunks.](docs/images/showcase-selection.png)
 
 *One day of MODIS-Aqua sea surface temperature: 331 granules, 1,324 chunks,
-6.8 GB. For a region off Santa Barbara, with no time filter, the index keeps
-3 chunks (14.6 MB) using metadata alone. An independent exact-polygon check
-finds no missed observation. Outlines are the real stored covers.*
+6.8 GB. For a rectangle off Santa Barbara, with no time filter, the index keeps
+3 granules and 3 of their 12 chunks (14.6 MB) using metadata alone. An
+independent exact-polygon check finds no missed observation, and NASA CMR's
+polygon search names the same three granules. Outlines are the real stored
+covers.*
 
 ![Sea surface temperature observations returned for the region from two satellite passes.](docs/images/showcase-result.png)
 
-A non-convex Southern California Bight query returned 63,023 observations;
-an independent check on its three candidate granules found zero misses.
+A query across granules is where the per-chunk covers earn their place. For
+a coastline polygon from Baja California to Vancouver Island and a daytime
+window, the collection index keeps 4 of 331 granules by time and spatial
+summary, and the covers then keep 5 of those granules' 16 chunks. 478,271
+observations come back; an exact-polygon check over the four granules found
+zero misses.
+
+![Per-granule chunk selection in array coordinates beside the observations on a map.](docs/images/showcase-coast.png)
+
+A non-convex Southern California Bight query inside one swath returned 63,023
+observations; an independent check on its three candidate granules found zero
+misses.
 
 ![Daytime sea surface temperature in a non-convex region off Southern California.](docs/images/showcase-coastline.png)
 
@@ -59,13 +77,21 @@ This is research code, not a released or general-purpose package.
   convex hull per chunk), block extents for concatenated granules, a
   multi-granule collection with a versioned index, region-and-time collection
   queries (CLI and Python), and an optional lazy xarray interface.
-- Demonstrated on one product: GHRSST MODIS-Aqua L2P SST. A recorded
-  space-only query over one day (331 granules) selected 3 granules and 3 of
-  1,324 chunks, and returned 176,930 observations. An independent
-  exact-polygon oracle on the three candidate granules found zero misses, and
-  NASA's CMR polygon search names the same three granules (see the evidence
-  record). Whether the approach holds for other products, layouts or at
-  larger scale is unverified.
+- Demonstrated on one product: GHRSST MODIS-Aqua L2P SST. Three recorded
+  queries over one day (331 granules), each checked by an exact-polygon
+  oracle over its candidate granules with zero misses: a coastline polygon
+  with a daytime window kept 4 granules and 5 of their 16 chunks (478,271
+  observations); a rectangle with no time filter kept 3 granules and 3 of
+  their 12 chunks (176,930 observations; NASA CMR names the same three
+  granules); a non-convex bay inside one swath kept the same chunks (63,023
+  observations). See the evidence record. Whether the approach holds for
+  other products, layouts or at larger scale is unverified.
+- Build cost: 1.8 s per granule with `--workers 16` (about 10 minutes for a
+  day), 23.6 s serially; see the evidence record's build-time section.
+- The hull cover assumes each chunk is a compact patch of swath and refuses a
+  chunk whose pixels span a hemisphere. Products that store an orbit or a long
+  track in one chunk (along-track lidar and radar, full-orbit files) need a
+  cell-based cover strategy that is not implemented.
 - Query regions may be non-convex: they must be simple spherical polygons
   with great-circle edges, no holes, and fit in one hemisphere. Either
   orientation is accepted.

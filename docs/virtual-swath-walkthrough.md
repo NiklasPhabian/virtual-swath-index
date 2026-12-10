@@ -9,6 +9,14 @@ chunks that can contain matches, without rewriting the archive.
 latitude and longitude for every pixel. Which chunks hold observations of the
 marked region?*
 
+The answer comes in three layers, and the point of this prototype is the
+middle one. A collection index drops granules whose time bounds or spatial
+summary miss the query. Per-chunk covers then drop chunks inside the granules
+that survive. STARE cells finally drop pixels inside the chunks that were
+read. Pixel-level selection by STARE cell is not new (STAREPandas and the
+STARE sidecar files do it); what is new is attaching a cover to each physical
+chunk of an unchanged archive so that the middle layer exists at all.
+
 ## 1. The swath and granule problem
 
 Swath data is stored as granules: files, each a few minutes of satellite
@@ -89,7 +97,8 @@ any metadata mismatch instead of repairing it.
 in section 5.*
 
 A query supplies a simple spherical polygon with great-circle edges, no
-holes, and fitting in one hemisphere. Either ring orientation is accepted.
+holes, spanning less than 180 degrees (a continent is fine; STARE's cover
+routine refuses a wider polygon). Either ring orientation is accepted.
 It can also supply an inclusive UTC window. The query then:
 
 1. rejects granules whose time bounds miss the window;
@@ -106,24 +115,62 @@ polygon.
 
 ## 5. The measured MODIS examples
 
-**One day, space only.** A one-day collection (331 granules, 1,324 chunks,
-6.8 GB of stored chunks) was queried for a region off Santa Barbara,
-California (lat 32 to 36, lon -124 to -119) with no time filter.
+**A coastline across several granules, daytime only.** The one-day collection
+(331 granules, 1,324 chunks, 6.8 GB of stored chunks) was queried for a
+non-convex polygon along the west coast of North America from Baja California
+to Vancouver Island, about 300 km wide with a notch in its offshore edge,
+between 19:00 and 23:30 UTC.
+
+![Per-granule chunk selection in array coordinates beside the returned observations on a map](images/showcase-coast.png)
+
+- The collection index kept 4 of 331 granules by their time bounds and
+  spatial summaries: the daytime passes at 20:35, 22:10, 22:15 and 22:20 UTC.
+  NASA CMR's polygon search for the same ring and window names the same four.
+- The chunk covers then kept 5 of those granules' 16 chunks: one chunk in
+  each of three granules and two in the 22:15 granule. This is the layer a
+  granule catalog cannot provide. The chunk read from the 20:35 granule
+  contained no pixel inside the polygon; its cover touched the polygon, so it
+  was read, which is conservative over-selection working as specified.
+- The query returned 478,271 observations. An independent exact
+  spherical-polygon oracle on the four candidate granules expected 473,817
+  and found **zero misses**; 4,454 extras come from conservative cell
+  coverage.
+- The selected chunks are 24.4 MB of stored bytes, 0.4% of the day. 86% of
+  that is latitude and longitude.
+- All returned observations come from three consecutive granules of one
+  pass (22:10 to 22:21 UTC), so the sea surface temperature field is
+  continuous. A window that admitted the night passes as well would show the
+  skin-temperature difference between passes hours apart where swaths meet.
+  That difference belongs to the observations, not to the index; a query that
+  returns each observation with its own time makes it visible rather than
+  averaging it away.
+
+**One rectangle, space only: the CMR cross-check.** The same collection was
+queried for a rectangle off Santa Barbara, California (lat 32 to 36,
+lon -124 to -119) with no time filter.
 
 ![The same world map with the three kept granules and their three kept chunks highlighted](images/showcase-selection.png)
 
-- The spatial index kept 3 of 331 granules and 3 of 1,324 chunks, from
-  metadata alone. NASA CMR's polygon search names the same three granules.
-- The query returned 176,930 observations. An independent exact
-  spherical-polygon oracle on the three candidate granules expected 174,429
-  and found **zero misses**; 2,501 extras come from conservative cell
-  coverage.
-- The selected chunks are 14.6 MB of stored bytes, 0.2% of the day. 86% of
-  that is latitude and longitude.
+- The spatial index kept 3 of 331 granules and 3 of their 12 chunks, from
+  metadata alone. NASA CMR's polygon search names the same three granules, so
+  at granule level the index and the catalog agree.
+- The query returned 176,930 observations. The oracle on the three candidate
+  granules expected 174,429 and found **zero misses**; 2,501 extras come from
+  conservative cell coverage.
+- The selected chunks are 14.6 MB of stored bytes, 0.2% of the day.
 
 ![Sea surface temperature of the returned observations for two passes](images/showcase-result.png)
 
 ![Bars comparing granules, chunks and bytes read with the day's total, and the composition of the bytes read](images/showcase-payoff.png)
+
+**A non-convex bay in one swath.** A 14-vertex polygon along the Southern
+California Bight with a notch in its offshore edge, no time filter, kept the
+same 3 granules and 3 chunks as the rectangle and returned 63,023
+observations, 61,435 expected by the oracle, zero missed. The polygon buys
+nothing at chunk level here, because each granule has only four large chunks;
+it shows the pixel layer following a coastline.
+
+![Daytime sea surface temperature in the non-convex Bight polygon](images/showcase-coastline.png)
 
 **Three granules, with a time window.** Three MODIS-Aqua L2P SST granules (00:00, 00:05 and 00:10 UTC, 2024-06-15)
 were built into one store and queried for a small ocean region
@@ -140,10 +187,16 @@ were built into one store and queried for a small ocean region
 
 A separate 331-granule build of the full day reproduced the same selection
 and returned 9,980 observations, choosing 2 of 331 granules. Its oracle was
-**not** recomputed across all 331 sources, and the build took about 2.5 hours
-by monotonic clock. A later live xarray query at the same region and time
-returned the same 9,980 hits as the eager query; that checks two paths through
-the same index, not the polygon.
+**not** recomputed across all 331 sources. A later live xarray query at the
+same region and time returned the same 9,980 hits as the eager query; that
+checks two paths through the same index, not the polygon.
+
+**Building the index.** The serial build took 23.6 s per granule, about 2.2
+hours for the day, of which 21 s was waiting on NASA's servers and 6 s was
+the convex hull of a chunk's pixels. Reading granules on 16 threads and
+pre-filtering the hull candidates brought that to 1.8 s per granule, about
+10 minutes for the day, with byte-identical covers. Details in the evidence
+record's [build-time section](modis-query-evidence.md#build-time).
 
 Timings are single, loosely controlled runs and say nothing about speed in
 general. Exact query, reproduction commands, tables and limitations are in the
@@ -166,7 +219,11 @@ spatial language, and moves it to where virtual stores already operate: one
 small cover per physical chunk, stored next to the byte references. Nothing
 is copied. The price is coarser selection, a whole chunk at a time, and
 latitude and longitude still have to be read to filter pixels (86% of the
-bytes in the example above). A first experiment that stored one STARE
+bytes in the examples above). The hull cover also assumes a chunk is a
+compact patch of swath: it refuses a chunk whose pixels span a hemisphere,
+which rules out products that store an orbit or a long track in one chunk
+(along-track lidar and radar, full-orbit files) until a cell-based cover
+strategy exists. A first experiment that stored one STARE
 identifier per pixel instead was not smaller than the coordinates (59.0 MB
 against 52.7 MB for three granules), so that alone does not help. A more
 compact encoding of the geolocation, such as tie points, is untested.

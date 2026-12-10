@@ -1,16 +1,24 @@
 # MODIS query evidence record
 
 This is the evidence record behind the numbers in the
-[virtual swath walkthrough](virtual-swath-walkthrough.md) and the
+[virtual swath walkthrough](virtual-swath-walkthrough.md), the slides and the
 [chunk-covers notebook](../notebooks/chunk-covers.ipynb). It summarises
-verification runs made on 2026-12-05 and states what each does and does not
-show. Figures are historical single measurements, not a benchmark.
+verification runs made on 2026-12-05 and 2026-12-10 and states what each does
+and does not show. Figures are historical single measurements, not a benchmark.
 
 The headline result is the
-[full-day, space-only query](#full-day-space-only-query-331-granules). The
-earlier three-granule query with a two-minute window is kept below; in it the
-time window alone already excludes all but two granules, so it says little
-about spatial selection.
+[multi-granule coast query](#multi-granule-coast-query-four-granules-five-chunks),
+because it is the one that shows chunk pruning inside granules that survive.
+The [rectangle query](#full-day-space-only-query-331-granules) is kept as the
+CMR cross-check, the [Bight query](#non-convex-southern-california-bight-query)
+as the non-convex single-swath case, and the three-granule query because the
+oracle and the lazy interface were first checked on it.
+
+All three region queries were rerun on 2026-12-10 against a collection built
+that day from the same 331 granules (serial build, 7,804 s; see
+[Build time](#build-time)). Observation counts, oracle counts and selected
+bytes matched the 2026-12-05 runs exactly. Query times below are from the
+2026-12-10 runs where the two differ.
 
 ## Data
 
@@ -25,6 +33,53 @@ Dataset citation: JPL/OBPG/RSMAS, GHRSST Level 2P Global Sea Surface Skin
 Temperature from MODIS on the NASA Aqua satellite (GDS2), version 2019.0,
 Jet Propulsion Laboratory, 2020. Accessed through NASA PO.DAAC on 2026-12-05.
 [doi:10.5067/GHMDA-2PJ19](https://doi.org/10.5067/GHMDA-2PJ19).
+
+## Multi-granule coast query (four granules, five chunks)
+
+A non-convex polygon along the west coast of North America from Baja
+California to Vancouver Island, about 300 km wide, with a notch cut into its
+offshore edge off Oregon, queried with a daytime window so that the selection
+spans more than one granule. The ring has 24 vertices (`COAST_LAT`,
+`COAST_LON` in `docs/figures/gather.py`).
+
+| Parameter | Value |
+| --- | --- |
+| Region | 24-vertex simple polygon, counter-clockwise, not convex |
+| Edges | great circles (spherical polygon) |
+| Observation-time window | 2024-06-15 19:00:00 to 23:30:00 UTC |
+| Cover level of source chunks | 10, with dilation level 13 |
+| Region level / pixel level | 12 / 13 |
+
+| Result | One run |
+| --- | ---: |
+| Granules kept by the collection index (time bounds and spatial summary) | 4 of 331 |
+| Chunks in those four granules | 16 |
+| Chunks kept by the chunk covers | 5 of 16 (one each in three granules, two in the 22:15 UTC granule) |
+| Observations returned | 478,271 |
+| Exact-polygon observations in the four candidate granules | 473,817 |
+| Exact-polygon false negatives | 0 |
+| Extra observations from conservative cell coverage | 4,454 |
+| Stored bytes of the selected chunks | 24.44 MB of 6,762 MB (0.4%) |
+| of which latitude + longitude | 86% |
+| Decoded/kept over-fetch | 7.18 |
+| Planning (metadata only) / whole query | 0.22 s / 55.7 s, one run |
+
+The four candidate granules start at 20:35, 22:10, 22:15 and 22:20 UTC. The
+20:35 granule is on the previous orbit; its chunk 1 has a cover that touches
+the polygon, so the chunk was read, but none of its pixels lie inside the
+polygon (0 expected, 0 returned). That is conservative over-selection working
+as specified. Every returned observation comes from the three consecutive
+granules of the 22:10 to 22:21 UTC pass, so the sea surface temperature field
+in the figure is continuous. A wider window would admit the night passes at
+09:35, 11:10 and 11:15 UTC, and the field would then show the skin-temperature
+difference between passes hours apart along the boundaries between swaths.
+That difference is a property of the observations, not of the index.
+
+NASA CMR's polygon search for the same ring and window returns the same four
+granules (checked 2026-12-10). The oracle read every pixel of the four
+granules; it did not read the other 327.
+
+![Chunk selection per candidate granule in array coordinates, and the observations on the map](images/showcase-coast.png)
 
 ## Full-day, space-only query (331 granules)
 
@@ -51,7 +106,7 @@ A region with no time filter, against the one-day collection (331 granules,
 | Stored bytes of the selected chunks | 14.57 MB of 6,762 MB (0.2%) |
 | of which latitude + longitude | 12.59 MB (86%) |
 | Decoded/kept over-fetch | 11.65 |
-| Planning (metadata only) / whole query | 3.9 s / 43.8 s, one run |
+| Planning (metadata only) / whole query | 0.22 s / 32.9 s (2026-12-10); 3.9 s / 43.8 s (2026-12-05) |
 
 What this does and does not show:
 
@@ -75,6 +130,13 @@ numbers above to a JSON summary, and `docs/figures/make_figures.py` draws the
 figures from it.
 
 ![Chunk covers of one granule and a zoom on the cover cells](images/showcase-chunk-covers.png)
+
+The cover figure draws each stored interval as the STARE trixels it holds.
+A chunk cover in this collection holds trixels from level 4 to level 10, the
+region cover from level 6 to level 12; adjacent trixels are stored as one
+merged interval. An earlier version of the figure rasterised a uniform
+level-10 mesh over the covers, which misrepresented them as thousands of
+fine cells.
 
 ## Non-convex Southern California Bight query
 
@@ -187,6 +249,28 @@ granule provenance, source indices, coordinates, times, raw SST and quality
 values. That compares two paths through the same index; it is not an independent
 polygon oracle and not a new timing measurement.
 
+## Build time
+
+The collection build reads each granule's DMR++, latitude, longitude and
+observation-time offsets from PO.DAAC and computes hull covers for its
+chunks. Measured on 2026-12-09 and 2026-12-10, one run each, on one machine
+with a shared network:
+
+| Build | Per granule | Note |
+| --- | ---: | --- |
+| 331 granules, serial (`--workers 1`), 2026-12-09 | 23.6 s (7,804 s total) | matches the 2026-12-05 run (8,852 s) |
+| One granule, stage profile (`profile_granule`) | 27.6 s | 8.5 s open (CMR, login, DMR++), 5.3 s latitude and longitude, 7.3 s time offsets, 6.3 s covers, 0.2 s writes |
+| 30 granules, 8 workers, before the hull fix | 8.0 s | network reads overlap; cover build serialises on the interpreter |
+| Cover build after the hull pre-filter, 6 random granules | 0.42 s | covers byte-identical to the stored ones |
+| 30 granules, 16 workers, after the hull fix | 1.8 s (53 s total) | same query result (2 of 8 chunks, 9,980 observations) |
+
+The 6.3 s cover build was the convex hull running over every valid pixel of
+a chunk whenever one boundary pixel was fill, which is most chunks of a real
+granule; an Akl-Toussaint pre-filter reduced it to 0.4 s without changing a
+single stored span. At 1.8 s per granule a one-day collection builds in about
+10 minutes and a month in about 5 hours, where the serial build needed about
+2.2 hours per day. Nothing here measures PO.DAAC's side of the connection.
+
 ## Scale and timing (single runs)
 
 | Item | Recorded |
@@ -229,10 +313,22 @@ both.
 
 ## Limitations
 
-- The zero-false-negative oracle was run on the three-granule build only. The
-  331- and 1,331-granule runs reproduced the same 9,980-observation result and checked
-  that cached replay returned identical observations and chunk masks, but did
-  not recompute the oracle across all their sources.
+- The hull cover strategy projects each chunk's pixels onto a tangent plane
+  and refuses a chunk whose pixels span a hemisphere or more. That is fine for
+  5-minute swath granules such as MODIS L2P, where a chunk is a few thousand
+  kilometres across. Products that store an orbit or a long track segment in
+  one chunk (along-track lidar and radar such as ICESat-2, CALIPSO or GEDI,
+  full-orbit files) would be refused, and for a thin track the convex hull is
+  the wrong shape in any case. A cell-based strategy (the STARE cells of the
+  valid pixels, dilated and coalesced) has no hemisphere limit and follows a
+  track; the convention reserves `cover.strategy` for it, but it is not
+  implemented.
+
+- The zero-false-negative oracle has been run on the candidate granules of
+  each region query (three for the rectangle and the Bight, four for the
+  coast) and on the three-granule build. It has not been run over all 331
+  granules of a day; granule-level rejection is cross-checked against NASA
+  CMR's polygon search for the rectangle and the coast, not recomputed.
 - Chunk sizes are stored-byte lengths of selected chunks, not measured network
   transfer. Fetch time includes storage-backend overhead; replay includes
   decoding, filtering and local metadata I/O but not source fetches. Caching

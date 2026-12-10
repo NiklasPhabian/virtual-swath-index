@@ -64,12 +64,12 @@
   <ul>
     <li>Archival files stay exactly where they are; a virtual Icechunk store references their bytes.</li>
     <li>Each physical chunk gets a small <strong>STARE cover</strong>: where its observations may be.</li>
-    <li>A region query intersects covers first and reads only the chunks that survive.</li>
+    <li>A query prunes in three layers: granules by the collection index, <strong>chunks inside the surviving granules by their covers</strong>, pixels inside the chunks read by STARE cell. The middle layer is the new one.</li>
   </ul>
   <div class="stats">
-    <div class="stat"><div class="big">3 of 1,324</div><span>chunks read for one region, one day of MODIS-Aqua SST, no time filter</span></div>
-    <div class="stat"><div class="big">0.2%</div><span>of the day's stored bytes</span></div>
-    <div class="stat"><div class="big">0</div><span>observations missed against an exact-polygon check</span></div>
+    <div class="stat"><div class="big">4 of 331</div><span>granules kept by time and spatial summary, for a coastline polygon and a daytime window over one day of MODIS-Aqua SST</span></div>
+    <div class="stat"><div class="big">5 of 16</div><span>of those granules' chunks read, from the covers alone</span></div>
+    <div class="stat"><div class="big">0</div><span>of 473,817 observations missed against an exact-polygon check</span></div>
   </div>
   <p>Research prototype. Source, evidence and notebook: <a href="https://github.com/NiklasPhabian/virtual-swath-index">github.com/NiklasPhabian/virtual-swath-index</a></p>
 </section>
@@ -92,29 +92,29 @@
     <figcaption>Real covers of one granule. The lower chunk's cover overlaps the region's and is read; the upper chunk's cover stops short and is skipped.</figcaption>
   </figure>
   <ul>
-    <li>STARE divides the sphere into a hierarchy of triangular cells. A cover is a set of cells, stored as sorted integer intervals.</li>
+    <li>STARE divides the sphere into a hierarchy of triangular cells. A cover is a set of cells at mixed levels, large ones inside and small ones along the edge, stored as sorted integer intervals. This chunk's cover holds levels 4 to 10 in about 300 intervals.</li>
     <li>"Does this chunk touch the region?" becomes an interval comparison in numpy. No geometry library, no special cases at the poles or the antimeridian.</li>
   </ul>
 </section>
 
 <section class="slide" id="slide-4" aria-labelledby="h-4" tabindex="-1">
   <span class="tag">Slide 4</span>
-  <h2 id="h-4">The query: 3 of 331 granules, 3 of 1,324 chunks, from metadata alone</h2>
+  <h2 id="h-4">The query: 4 of 331 granules by time, then 5 of their 16 chunks by cover</h2>
   <figure>
-    <img src="images/showcase-selection.png" alt="The same world map with three granules highlighted in yellow around the query region and one chunk in each highlighted in red; all other granules are faded.">
-    <figcaption>No time filter. NASA CMR's own polygon search for the same region and day names the same three granules.</figcaption>
+    <img src="images/showcase-coast.png" alt="Left: four small grids, one per candidate granule, each with four chunks marked read or skipped; five are read. Right: sea surface temperature along the west coast of North America inside a non-convex polygon from Baja California to Vancouver Island, with the footprints of the chunks read drawn dashed.">
+    <figcaption>A coastline polygon from Baja California to Vancouver Island, 19:00 to 23:30 UTC. Left: what storage sees. Right: what the user sees.</figcaption>
   </figure>
-  <p>Granules are pruned by the collection index, chunks by their covers and time bounds. Only then are source chunks fetched from the original files and pixels filtered.</p>
+  <p>The collection index keeps the four daytime granules (NASA CMR's polygon search names the same four). Inside them, the covers keep one chunk each in three granules and two in the fourth; the other eleven are never fetched. A granule catalog stops at the first step.</p>
 </section>
 
 <section class="slide" id="slide-5" aria-labelledby="h-5" tabindex="-1">
   <span class="tag">Slide 5</span>
-  <h2 id="h-5">The result: 176,930 observations, none missed</h2>
+  <h2 id="h-5">The result: 478,271 observations from three consecutive granules, none missed</h2>
   <figure>
-    <img src="images/showcase-result.png" alt="Two maps of sea surface temperature off Santa Barbara, California, for the satellite passes at 11:15 and 22:15 UTC. The later pass shows cold upwelled water along the coast and warmer water offshore; the earlier pass is mostly cloud.">
-    <figcaption>Data: JPL/OBPG/RSMAS, GHRSST MODIS-Aqua L2P SST v2019.0, via NASA PO.DAAC, <a href="https://doi.org/10.5067/GHMDA-2PJ19">doi:10.5067/GHMDA-2PJ19</a>.</figcaption>
+    <img src="images/showcase-result.png" alt="Two maps of sea surface temperature off Santa Barbara, California, for the satellite passes at 11:15 and 22:15 UTC, from the rectangle query used as the CMR cross-check.">
+    <figcaption>Rectangle cross-check query, two passes. Data: JPL/OBPG/RSMAS, GHRSST MODIS-Aqua L2P SST v2019.0, via NASA PO.DAAC, <a href="https://doi.org/10.5067/GHMDA-2PJ19">doi:10.5067/GHMDA-2PJ19</a>.</figcaption>
   </figure>
-  <p>An independent spherical-polygon check read the three candidate granules in full and expected 174,429 observations: all returned. The 2,501 extras lie in cells that straddle the region boundary. The check did not read the other 328 granules; for those the CMR comparison is the evidence. Details: <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md">evidence record</a>.</p>
+  <p>For the coastline query, an independent spherical-polygon check read all four candidate granules in full and expected 473,817 observations: all returned. The 4,454 extras lie in cells that straddle the polygon. The chunk read from the 20:35 UTC granule held no observation inside the polygon; its cover touched it, so it was read: conservative, as specified. Every observation returned comes from the 22:10 to 22:21 UTC pass, so the field is continuous; a window that admitted the night passes would show the skin-temperature step between passes hours apart where swaths meet, which is a property of the data that this query exposes rather than averages away. Details: <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md">evidence record</a>.</p>
 </section>
 
 <section class="slide" id="slide-6" aria-labelledby="h-6" tabindex="-1">
@@ -145,8 +145,9 @@
     <div>
       <h3>Open questions</h3>
       <ul>
-        <li>Who should build covers? Here the client does, reading all geolocation once (about 27 s per granule). A provider could publish them next to DMR++.</li>
-        <li>A non-convex Southern California Bight query is shown in the backup slides; watersheds remain untested.</li>
+        <li>Who should build covers? Here the client does, reading all geolocation once (1.8 s per granule on 16 threads). A provider could publish them next to DMR++.</li>
+        <li>The hull cover assumes a chunk is a compact patch of swath. Products that put an orbit or a long track in one chunk (ICESat-2, CALIPSO, GEDI, full-orbit files) need a cell-based cover with no hemisphere limit; the format allows it, the builder does not have it yet.</li>
+        <li>Second product next: VIIRS L2P SST, the operational line, with finer native chunking to check.</li>
         <li>Planning still opens every granule's metadata before pruning.</li>
         <li>One product (MODIS SST) and one grid (STARE) so far. The cover format is grid-agnostic; an S2 backend is planned, not built.</li>
         <li>xarray access is an explicit <code>subset(...)</code>, not <code>.sel()</code>.</li>
@@ -229,7 +230,7 @@
     <li>One product, one day, one region for the headline numbers; not a benchmark and not a general proof.</li>
     <li>Covers are conservative under the builder's assumptions: interior pixels must not lie further outside the hull of the chunk boundary than the margin. A simulated bow-tie swath is tested.</li>
     <li>Membership is by STARE cell, so a few observations just outside the polygon are returned.</li>
-    <li>Query regions are simple spherical polygons with great-circle edges, no holes, either orientation, and must fit in one hemisphere.</li>
+    <li>Query regions are simple spherical polygons with great-circle edges, no holes, either orientation, spanning less than 180 degrees (a continent is fine; a polygon wider than a hemisphere is refused by STARE's cover routine). The cover builder has the same limit per chunk: a single chunk's pixels must fit in one hemisphere.</li>
     <li>The store target is Icechunk only.</li>
   </ul>
   <p>Read more: <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/virtual-swath-walkthrough.md">walkthrough</a>, <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/virtual-swath-technical-note.md">technical note</a>, <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md">evidence record</a>, <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/notebooks/chunk-covers.ipynb">chunk-covers notebook</a>.</p>
@@ -237,12 +238,22 @@
 
 <section class="slide backup" id="slide-14" aria-labelledby="h-14" tabindex="-1">
   <span class="tag">Backup G</span>
-  <h2 id="h-14">Backup: a non-convex coastline query</h2>
+  <h2 id="h-14">Backup: a non-convex bay inside one swath</h2>
   <figure>
     <img src="images/showcase-coastline.png" alt="Daytime sea surface temperature in a non-convex polygon off Southern California, with an offshore notch and the coastline.">
-    <figcaption>One run: 3 of 331 granules and 3 of 1,324 chunks selected; 63,023 observations returned.</figcaption>
+    <figcaption>Southern California Bight, no time filter, one run: 3 of 331 granules and 3 of their 12 chunks selected; 63,023 observations returned.</figcaption>
   </figure>
-  <p>An independent polygon check found 61,435 observations in the three candidate granules and zero misses. CMR was not checked for this polygon, and the remaining granules were not read.</p>
+  <p>An independent polygon check found 61,435 observations in the three candidate granules and zero misses. Same granules and chunks as the rectangle, because each granule has only four large chunks; this slide shows the pixel layer following a coastline, not the chunk layer.</p>
+</section>
+
+<section class="slide backup" id="slide-15" aria-labelledby="h-15" tabindex="-1">
+  <span class="tag">Backup H</span>
+  <h2 id="h-15">Backup: the rectangle query, cross-checked against NASA CMR</h2>
+  <figure>
+    <img src="images/showcase-selection.png" alt="World map of one day of swath granules with three granules highlighted around a small rectangle off California and one chunk in each highlighted in red.">
+    <figcaption>Rectangle off Santa Barbara, no time filter: 3 of 331 granules, 3 of their 12 chunks, 176,930 observations, 174,429 expected by the exact polygon, 0 missed, 14.6 MB read.</figcaption>
+  </figure>
+  <p>NASA CMR's polygon search for the same rectangle and day names the same three granules. That is the independent check that granule-level rejection is right; it says nothing about the chunk layer, which CMR does not have.</p>
 </section>
 
 <nav class="controls" aria-label="Slide navigation">
