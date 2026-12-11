@@ -320,6 +320,10 @@ def _write_index_spans(root, index, ids):
 
 @pytest.fixture
 def built_pruning_collection(tmp_path, stare):
+    return _build_pruning_collection(tmp_path, stare)
+
+
+def _build_pruning_collection(tmp_path, scheme):
     import xarray as xr
     import virtualizarr  # noqa: F401
     from virtual_swath_index.demo.inputs import GranuleRef
@@ -352,7 +356,7 @@ def built_pruning_collection(tmp_path, stare):
     path = tmp_path / "built-collection"
     with pytest.warns(UserWarning, match="entirely non-virtual"):
         demo_store.build_collection_store(path, refs, open_fn=lambda ref: datasets[ref.name],
-                                          scheme=stare, level=12, dilation_level=14)
+                                          scheme=scheme, level=12, dilation_level=14)
     root = zarr.open_group(demo_store.open_repo(path).readonly_session("main").store, mode="r")
     return root, datasets
 
@@ -442,6 +446,42 @@ def test_built_collection_prunes_each_stage_and_preserves_spherical_observations
         assert result.n_granules_considered == granules
         assert result.n_chunks_total == total
         assert result.n_chunks_selected == selected
+
+
+def _small_nonconvex_regions():
+    angle = np.arange(10) * (2 * np.pi / 10)
+    radius = np.where(np.arange(10) % 2 == 0, 0.02, 0.008)
+    return [
+        (np.array([30.00, 30.00, 30.01, 30.01, 30.03, 30.03]),
+         np.array([-120.00, -119.97, -119.97, -119.985, -119.985, -120.00])),
+        (30.015 + radius * np.sin(angle), -119.985 + radius * np.cos(angle)),
+    ]
+
+
+@pytest.mark.parametrize("region", [0, 1], ids=["concave-L", "star"])
+def test_s2_collection_query_selects_chunks_without_missing_exact_polygon_pixels(tmp_path, region):
+    pytest.importorskip("s2geometry")
+    from virtual_swath_index import schemes
+
+    s2 = schemes.get("s2")
+    root, datasets = _build_pruning_collection(tmp_path, s2)
+    lat, lon = _small_nonconvex_regions()[region]
+    result = q.run_collection_query(root, lat, lon, scheme=s2, region_level=12, pixel_level=13)
+    observed = set(zip(result.producer_granule_id.tolist(), result.source_i.tolist(), result.source_j.tolist()))
+    expected = set()
+    for name, ds in datasets.items():
+        inside = _inside_spherical_polygon(ds["lat"].values, ds["lon"].values, lat, lon)
+        for i, j in np.argwhere(inside):
+            expected.add((name, int(i), int(j)))
+    assert expected and not (expected - observed)
+    assert "far" not in {name for name, _, _ in observed}
+    selected = sum(int(mask.sum()) for mask in result.chunk_masks.values())
+    assert 0 < selected < result.n_chunks_total
+    reopened = zarr.open_group(demo_store.open_repo(tmp_path / "built-collection").readonly_session("main").store,
+                               mode="r")
+    pytest.importorskip("ruststare")
+    with pytest.raises(ConventionError):
+        q.run_collection_query(reopened, lat, lon, scheme=schemes.get("stare"), region_level=12, pixel_level=13)
 
 
 def test_nonconvex_collection_query_and_lazy_subset_preserve_oracle_pixels(built_pruning_collection, stare):
@@ -1319,6 +1359,94 @@ def test_cli_collection_build_discovers_and_builds_the_fixed_collection(monkeypa
     assert seen["workers"] == 1
     output = capsys.readouterr().out
     assert all(name in output for name in cli.inputs.DEMO_GRANULE_NAMES)
+
+
+def _collection_build_seen(monkeypatch, tmp_path, extra):
+    from types import SimpleNamespace
+
+    refs = [SimpleNamespace(name=name) for name in cli.inputs.DEMO_GRANULE_NAMES]
+    monkeypatch.setattr(cli.inputs, "find_demo_collection", lambda: refs)
+    monkeypatch.setattr(cli, "edl_token", lambda: None)
+    seen = {}
+
+    def build(path, granules, **kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(granule_ids=(), group_paths=())
+
+    monkeypatch.setattr(cli, "build_collection_store", build, raising=False)
+    assert cli.main(["collection-build", "--repo", str(tmp_path / "repo"), *extra]) == 0
+    return seen
+
+
+def test_cli_scheme_defaults_to_stare_and_s2_is_selectable_on_collection_build(monkeypatch, tmp_path):
+    pytest.importorskip("s2geometry")
+    assert _collection_build_seen(monkeypatch, tmp_path, [])["scheme"].name == "stare"
+    assert _collection_build_seen(monkeypatch, tmp_path, ["--scheme", "s2"])["scheme"].name == "s2"
+
+
+def test_cli_scheme_is_selectable_on_build(monkeypatch, tmp_path):
+    pytest.importorskip("s2geometry")
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(cli.inputs, "find_granules", lambda *a, **k: [SimpleNamespace(name="g")])
+    monkeypatch.setattr(cli.inputs, "open_virtual", lambda ref: None)
+    monkeypatch.setattr(cli, "edl_token", lambda: None)
+    seen = []
+
+    def build(path, ds, *, scheme, **kwargs):
+        seen.append(scheme.name)
+        return SimpleNamespace(n_chunks=0, n_intervals=0, max_intervals=0, manifest_bytes=0, build_seconds=0.0)
+
+    monkeypatch.setattr(cli, "build_store", build)
+    for extra in ([], ["--scheme", "s2"]):
+        assert cli.main(["build", "--repo", str(tmp_path / "r"), *extra]) == 0
+    assert seen == ["stare", "s2"]
+
+
+def test_cli_scheme_is_selectable_on_query(monkeypatch, tmp_path):
+    pytest.importorskip("s2geometry")
+    from types import SimpleNamespace
+
+    class Repo:
+        def readonly_session(self, branch):
+            return SimpleNamespace(store=None)
+
+    seen = []
+    monkeypatch.setattr(cli, "open_repo", lambda path, **k: Repo())
+    monkeypatch.setattr(cli, "declares_podaac_container", lambda repo: False)
+    monkeypatch.setattr(cli.zarr, "open_group", lambda store, mode: {"lat": 0, "lon": 0})
+    monkeypatch.setattr(cli, "read_geolocation", lambda arr: np.zeros((2, 2)))
+    monkeypatch.setattr(cli, "default_region", lambda lat, lon: (lat, lon))
+    monkeypatch.setattr(cli, "format_query_report", lambda rep: [])
+
+    def run(root, array, lat, lon, *, scheme, **kwargs):
+        seen.append(scheme.name)
+        return SimpleNamespace(false_negatives=0)
+
+    monkeypatch.setattr(cli, "run_query", run)
+    for extra in ([], ["--scheme", "s2"]):
+        assert cli.main(["query", "--repo", "r", *extra]) == 0
+    assert seen == ["stare", "s2"]
+
+
+@pytest.mark.parametrize("command", ["build", "collection-build", "query"])
+def test_cli_scheme_rejects_unknown_values(command, tmp_path):
+    with pytest.raises(SystemExit):
+        cli.main([command, "--repo", str(tmp_path / "r"), "--scheme", "h3"])
+
+
+def test_cli_query_refuses_a_scheme_that_differs_from_the_stored_cover(tmp_path, monkeypatch):
+    pytest.importorskip("s2geometry")
+    pytest.importorskip("ruststare")
+    from virtual_swath_index import schemes
+
+    _build_pruning_collection(tmp_path, schemes.get("s2"))
+    monkeypatch.setattr(cli, "edl_token", lambda: None)
+    region = "30,-120,30,-119.97,30.03,-119.97,30.03,-120"
+    with pytest.raises(ConventionError):
+        cli.main(["query", "--repo", str(tmp_path / "built-collection"), "--region", region])
+    assert cli.main(["query", "--repo", str(tmp_path / "built-collection"), "--region", region,
+                     "--scheme", "s2"]) == 0
 
 
 def test_cli_collection_build_reports_missing_inventory(monkeypatch, tmp_path, capsys):

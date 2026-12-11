@@ -18,6 +18,7 @@ Repository = "https://github.com/NiklasPhabian/virtual-swath-index"
 test = ["pytest", "hypothesis>=6"]
 demo = ["earthaccess>=0.19", "virtualizarr>=2", "xarray"]
 xarray = ["xarray", "dask[array]"]
+s2 = ["s2geometry>=0.14"]
 notebook = ["matplotlib", "jupyter", "nbclient"]
 figures = ["matplotlib", "cartopy", "scipy"]
 

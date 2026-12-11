@@ -147,8 +147,8 @@ versioning and authentication. It is an integration idea, not an implemented
 Hyrax endpoint or a result of the present measurement.
 
 The prototype currently supports the MODIS SST collection layout and the
-STARE backend; an S2 backend and general-purpose xarray indexed selection are
-not implemented. Other products and layouts, larger-scale costs, and
+STARE backend and an experimental S2 backend; general-purpose xarray indexed
+selection is not implemented. Other products and layouts, larger-scale costs, and
 comparisons between indexing schemes remain open. The
 [walkthrough](virtual-swath-walkthrough.md) and
 [notebook](../notebooks/chunk-covers.ipynb) provide the visual explanation and

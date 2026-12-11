@@ -149,7 +149,7 @@
         <li>The hull cover assumes a chunk is a compact patch of swath. Products that put an orbit or a long track in one chunk (ICESat-2, CALIPSO, GEDI, full-orbit files) need a cell-based cover with no hemisphere limit; the format allows it, the builder does not have it yet.</li>
         <li>Second product next: VIIRS L2P SST, the operational line, with finer native chunking to check.</li>
         <li>Planning still opens every granule's metadata before pruning.</li>
-        <li>One product (MODIS SST) and one grid (STARE) so far. The cover format is grid-agnostic; an S2 backend is planned, not built.</li>
+        <li>One product (MODIS SST) so far; the figures here use STARE. The cover format is grid-agnostic; an experimental S2 backend exists and has been compared with STARE on a single three-granule query, with equal levels not equal resolutions.</li>
         <li>xarray access is an explicit <code>subset(...)</code>, not <code>.sel()</code>.</li>
       </ul>
     </div>

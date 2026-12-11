@@ -5,6 +5,16 @@ tests missed them.
 
 ## Unreleased
 
+### S2 backend
+
+#### Added
+- Experimental `s2` scheme over the optional `s2geometry` bindings (`pip install '.[s2]'`), with
+  leaf-range spans, conservative `S2RegionCoverer` covers for convex and simple concave rings, and
+  `--scheme {stare,s2}` on the demo `build`, `collection-build` and `query` commands. It never
+  imports `ruststare`. The scheme-agnostic build properties and the threaded collection build run
+  for both schemes. One experimental three-granule real-data query comparing STARE and S2 is
+  documented in the README; equal level numbers are not equal resolutions.
+
 ### Collection build
 
 #### Added

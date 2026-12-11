@@ -794,8 +794,16 @@ def _collection_fingerprint(path):
     return out
 
 
+@pytest.mark.parametrize("scheme_name", ["stare", "s2"])
 @pytest.mark.parametrize("checkpointed", [False, True])
-def test_build_collection_store_with_workers_matches_serial_build(tmp_path, stare, checkpointed):
+def test_build_collection_store_with_workers_matches_serial_build(tmp_path, request, scheme_name, checkpointed):
+    if scheme_name == "s2":
+        pytest.importorskip("s2geometry")
+        from virtual_swath_index import schemes
+
+        scheme = schemes.get("s2")
+    else:
+        scheme = request.getfixturevalue("stare")
     names = tuple(f"g{i}" for i in range(7))
     datasets = {
         name: _collection_dataset(f"2024-06-15T00:{5 * i:02d}:00", (4 + i, 6 + i)) for i, name in enumerate(names)
@@ -807,7 +815,7 @@ def test_build_collection_store_with_workers_matches_serial_build(tmp_path, star
         opened_on.setdefault(ref.name, threading.get_ident())
         return datasets[ref.name]
 
-    kwargs = dict(scheme=stare, level=8, dilation_level=11)
+    kwargs = dict(scheme=scheme, level=8, dilation_level=11)
     if checkpointed:
         kwargs.update(checkpoint_every=3)
     with pytest.warns(UserWarning, match="entirely non-virtual"):
@@ -824,6 +832,8 @@ def test_build_collection_store_with_workers_matches_serial_build(tmp_path, star
 
     assert threaded == serial
     assert _collection_fingerprint(tmp_path / "threaded") == _collection_fingerprint(tmp_path / "serial")
+    root = zarr.open_group(demo_store.open_repo(tmp_path / "threaded").readonly_session("main").store, mode="r")
+    assert ChunkCovers.open(root["granules/g0"], ARR).meta.scheme == scheme_name
     assert threading.get_ident() not in opened_on.values(), "workers>1 must open granules off the main thread"
 
 

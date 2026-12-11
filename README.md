@@ -96,7 +96,31 @@ This is research code, not a released or general-purpose package.
   with great-circle edges, no holes, and fit in one hemisphere. Either
   orientation is accepted.
 - Current layout: only the MODIS SST collection layout is supported.
-- Not implemented: the S2 backend and automatic indexed selection through
+- The experimental `s2` backend (`pip install -e '.[s2]'`, selected with
+  `--scheme s2` on the demo commands) needs the `s2geometry` bindings and does
+  not import `ruststare`. A query must use the scheme the store was built
+  with, otherwise it is refused. Equal STARE and S2 level numbers are not
+  equal cell sizes, so the comparison below is not a like-for-like
+  resolution comparison.
+  - Experimental result, one comparison only: the three demo granules, source
+    level 10, dilation level 13, region level 12, pixel level 13, the ring
+    `-38,12.5,-38,13.5,-34,13.5,-34,12.5` and
+    `2024-06-15T00:04:00Z` to `2024-06-15T00:06:00Z`. STARE and S2 selected the
+    same 2 of 8 candidate chunks (the third granule is excluded by its time
+    bounds), the same 10,348,445 stored bytes (chunk lengths, not network
+    traffic; 41,433,774 for all 8 candidate chunks, same five arrays), and returned 9,980 (STARE)
+    and 10,746 (S2) observations. A separate brute-force spherical
+    point-in-polygon check (edges and vertices count as inside) found 9,571
+    pixel centres in the region and time window; neither scheme missed one of
+    those pixel centres or their chunks. The
+    returned excess is cell-edge over-fetch. Cover rows: 5,224 (STARE) and
+    2,139 (S2). Median query time over five runs, dominated by reading the
+    selected chunks and the per-pixel cell test: 21.3 s (STARE, range 20.1-22.5) and
+    41.7 s (S2, range 40.0-52.6); the cause of the difference was not profiled.
+  - Limits: one region, three granules, one product; build time was only
+    measured end to end (about 80 s STARE and 78 s S2 including network reads
+    of the source files); no remote-index benchmark.
+- Not implemented: automatic indexed selection through
   xarray. In xarray, use `open_collection(...).subset(...)` explicitly;
   ordinary `.sel()` and `.where()` never consult the index.
 - Covers are intended to be conservative under the builder's assumptions:

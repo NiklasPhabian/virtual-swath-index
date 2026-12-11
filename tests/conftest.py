@@ -33,6 +33,17 @@ def stare():
     return StareScheme()
 
 
+@pytest.fixture(params=["stare", "s2"])
+def scheme(request):
+    """Every scheme-agnostic property runs for STARE and S2."""
+    if request.param == "stare":
+        return request.getfixturevalue("stare")
+    pytest.importorskip("s2geometry")
+    from virtual_swath_index import schemes
+
+    return schemes.get("s2")
+
+
 def _pair(lo, width):
     return (lo, min(lo + width, U64))
 

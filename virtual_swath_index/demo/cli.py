@@ -58,10 +58,15 @@ def _parse_region(text: str) -> tuple[np.ndarray, np.ndarray]:
     return arr[:, 0], arr[:, 1]
 
 
-def _scheme():
-    from ..schemes.stare import StareScheme
+def _scheme(name: str = "stare"):
+    from .. import schemes
 
-    return StareScheme()
+    return schemes.get(name)
+
+
+def _add_scheme_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--scheme", choices=("stare", "s2"), default="stare",
+                        help="DGGS scheme for covers and queries (a query must match the stored scheme)")
 
 
 def _build(args) -> int:
@@ -71,7 +76,7 @@ def _build(args) -> int:
     if not refs:
         print("no granule found", file=sys.stderr)
         return 2
-    rep = build_store(args.repo, inputs.open_virtual(refs[0]), scheme=_scheme(), level=args.level,
+    rep = build_store(args.repo, inputs.open_virtual(refs[0]), scheme=_scheme(args.scheme), level=args.level,
                       dilation_level=args.dilation_level, arrays=(args.array,), token=edl_token())
     print(f"granule: {refs[0].name}")
     print(f"chunks: {rep.n_chunks}  intervals: {rep.n_intervals} (max/chunk {rep.max_intervals})")
@@ -97,7 +102,7 @@ def _collection_build(args) -> int:
         refs,
         open_fn=inputs.open_virtual,
         token=edl_token(),
-        scheme=_scheme(),
+        scheme=_scheme(args.scheme),
         level=args.level,
         dilation_level=args.dilation_level,
         workers=args.workers,
@@ -132,7 +137,7 @@ def _query(args) -> int:
             rlon,
             start=args.start,
             end=args.end,
-            scheme=_scheme(),
+            scheme=_scheme(args.scheme),
             region_level=args.region_level,
             pixel_level=args.pixel_level,
             array=args.array,
@@ -147,7 +152,7 @@ def _query(args) -> int:
         rlat, rlon = args.region
     else:
         rlat, rlon = default_region(read_geolocation(root["lat"]), read_geolocation(root["lon"]))
-    rep = run_query(root, args.array, rlat, rlon, scheme=_scheme(), region_level=args.region_level,
+    rep = run_query(root, args.array, rlat, rlon, scheme=_scheme(args.scheme), region_level=args.region_level,
                     pixel_level=args.pixel_level)
     print("\n".join(format_query_report(rep)))
     return 0 if rep.false_negatives == 0 else 1
@@ -166,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--array", default=ARRAY)
     b.add_argument("--level", type=int, default=10)
     b.add_argument("--dilation-level", type=int, default=13)
+    _add_scheme_option(b)
     b.set_defaults(fn=_build)
     cb = sub.add_parser(
         "collection-build", help="build a one-store virtual dataset from the fixed three-granule collection"
@@ -178,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     cb.add_argument("--limit", type=int, default=None, help="maximum granules")
     cb.add_argument("--workers", type=int, default=1,
                     help="granules read and indexed concurrently (writes stay serial and ordered)")
+    _add_scheme_option(cb)
     cb.set_defaults(fn=_collection_build)
     qp = sub.add_parser("query", help="step 3: region query with over-fetch and false-negative check")
     qp.add_argument("--repo", required=True)
@@ -190,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     qp.add_argument("--decode", action="store_true", help="apply SST scale_factor/add_offset")
     qp.add_argument("--filter-valid-range", action="store_true",
                     help="exclude SST values outside the declared valid_range")
+    _add_scheme_option(qp)
     qp.set_defaults(fn=_query)
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] not in {"inputs", "build", "collection-build", "query", "-h", "--help"}:

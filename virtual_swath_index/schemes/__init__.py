@@ -40,6 +40,10 @@ def get(name: str) -> Scheme:
         from .stare import StareScheme
 
         return StareScheme()
+    if name == "s2":
+        from .s2 import S2Scheme
+
+        return S2Scheme()
     raise ValueError(f"unknown scheme {name!r}")
 
 

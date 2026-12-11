@@ -168,9 +168,9 @@ cover, but stronger fold-over than the dilation margin is not guaranteed.
 
 ## Current limitations
 
-- Only the `stare` backend is implemented, and it requires the `ruststare`
-  bindings. The `s2` name and its encoding are reserved by this convention;
-  there is no S2 backend yet.
+- The `stare` backend requires the `ruststare` bindings; the experimental
+  `s2` backend requires the `s2geometry` bindings (`pip install '.[s2]'`).
+  Neither imports the other.
 - `refinement_level` must be `null`.
 - Only the `hull` strategy is produced by the builder.
 - Per-chunk pixel mapping requires latitude and longitude as the trailing two
