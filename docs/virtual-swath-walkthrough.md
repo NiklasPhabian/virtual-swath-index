@@ -74,6 +74,26 @@ this project uses RustSTARE rather than PySTARE. Its backend and interval
 operations are in [`stare.py`](../virtual_swath_index/schemes/stare.py) and
 [`spans.py`](../virtual_swath_index/spans.py).
 
+### The same mechanism with S2
+
+STARE is the default and is used in the figures above. The experimental S2
+backend uses a different hierarchy of spherical cells through the optional
+`s2geometry` bindings. It maps each S2 cell to the inclusive range of its
+leaf-cell IDs; the same interval comparison then selects candidate chunks.
+The two schemes' IDs and ranges are not interchangeable. The store records
+which scheme it uses, and a query with the other scheme is refused. S2 does
+not import RustSTARE.
+
+On one fixed three-granule MODIS query, both schemes kept the same 2 of 8
+time-eligible chunks. A separate spherical-polygon check found 9,571 valid
+pixel centres inside or on the boundary and neither scheme missed one.
+STARE returned 9,980 observations and S2 10,746; extras are conservative
+cell-edge matches. This is one query, not a ranking: equal level numbers
+do not mean equal cell sizes. The
+[evidence record](modis-query-evidence.md#stare-and-s2-one-three-granule-comparison)
+gives timings, stored-byte counts, setup and limitations; the
+[notebook](../notebooks/chunk-covers.ipynb) can repeat the comparison live.
+
 ## 3. Virtual references and companion covers
 
 A virtual store keeps the archive unchanged. Its *virtual references* record,

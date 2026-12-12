@@ -2657,3 +2657,70 @@ def test_empty_time_sentinel_and_valid_columns_are_accepted(built_pruning_collec
     _assert_same_plan(strict, fast)
     assert "far" not in strict.chunk_masks
     assert "near" in strict.chunk_masks
+
+
+def _live_s2_notebook_cell():
+    from pathlib import Path
+
+    notebook = json.loads((Path(__file__).resolve().parents[1] / "notebooks/chunk-covers.ipynb").read_text())
+    return "".join(next(cell["source"] for cell in notebook["cells"]
+                        if "s2-live-comparison" in cell.get("metadata", {}).get("tags", [])))
+
+
+def test_s2_notebook_skips_without_built_stores(tmp_path, monkeypatch, capsys):
+    work = tmp_path / "notebooks"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(cli, "edl_token", lambda: pytest.fail("must not authenticate without stores"))
+    exec(_live_s2_notebook_cell(), {})
+    assert "Build both" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missing", ["s2geometry", "credentials"])
+def test_s2_notebook_skips_missing_optional_prerequisites(tmp_path, monkeypatch, capsys, missing):
+    import importlib.util
+
+    work = tmp_path / "notebooks"
+    work.mkdir()
+    for scheme in ("stare", "s2"):
+        (tmp_path / f"sst-three-{scheme}").mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if missing == "s2geometry" else object())
+    monkeypatch.setattr(cli, "edl_token", lambda: None)
+    exec(_live_s2_notebook_cell(), {})
+    assert ("s2geometry" if missing == "s2geometry" else "Earthdata") in capsys.readouterr().out
+
+
+def test_s2_notebook_runs_same_live_query_for_both_schemes(tmp_path, monkeypatch, capsys):
+    import importlib.util
+    from types import SimpleNamespace
+
+    from virtual_swath_index import collection, schemes
+    from virtual_swath_index.demo import notebook
+
+    work = tmp_path / "notebooks"
+    work.mkdir()
+    for name in ("stare", "s2"):
+        (tmp_path / f"sst-three-{name}").mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(cli, "edl_token", lambda: "configured")
+    monkeypatch.setattr(notebook, "open_day", lambda path: SimpleNamespace(root=path.name))
+    monkeypatch.setattr(schemes, "get", lambda name: SimpleNamespace(name=name))
+    calls = []
+
+    def run(root, lat, lon, **kwargs):
+        calls.append((root, lat, lon, kwargs))
+        return SimpleNamespace(n_granules_considered=2, n_chunks_selected=2, lat=np.zeros(3),
+                               stored_bytes_by_array={"sst": 100}, query_seconds=1.5)
+
+    monkeypatch.setattr(collection, "run_collection_query", run)
+    exec(_live_s2_notebook_cell(), {})
+    assert [call[0] for call in calls] == ["sst-three-stare", "sst-three-s2"]
+    assert [call[3]["scheme"].name for call in calls] == ["stare", "s2"]
+    for _, lat, lon, kwargs in calls:
+        assert lat == [-38, -38, -34, -34] and lon == [12.5, 13.5, 13.5, 12.5]
+        assert kwargs["start"] == "2024-06-15T00:04:00Z"
+        assert kwargs["end"] == "2024-06-15T00:06:00Z"
+        assert kwargs["region_level"] == 12 and kwargs["pixel_level"] == 13
+    assert "STARE" in capsys.readouterr().out

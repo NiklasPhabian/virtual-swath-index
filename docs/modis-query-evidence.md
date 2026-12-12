@@ -4,7 +4,8 @@ This is the evidence record behind the numbers in the
 [virtual swath walkthrough](virtual-swath-walkthrough.md), the slides and the
 [chunk-covers notebook](../notebooks/chunk-covers.ipynb). It summarises
 verification runs made on 2026-12-05 and 2026-12-10 and states what each does
-and does not show. Figures are historical single measurements, not a benchmark.
+and does not show. It also records one later STARE/S2 comparison. Figures are
+case-specific measurements, not a general benchmark.
 
 The headline result is the
 [multi-granule coast query](#multi-granule-coast-query-four-granules-five-chunks),
@@ -176,6 +177,61 @@ Run `docs/figures/gather.py` with `--region bight` to write the separate
 | Edges | great circles (spherical polygon), open-ocean side |
 | Cover level of source chunks | 10, with dilation level 13 |
 | Region level / pixel level | 12 / 13 |
+
+## STARE and S2: one three-granule comparison
+
+The fixed three-granule query above was built and run separately with STARE
+and S2 using the same numeric levels and input data. The third granule was
+excluded by its time bounds. The table covers the remaining eight chunks and
+the same five arrays: sea-surface temperature, time offset, latitude,
+longitude and quality level.
+
+| Result | STARE | S2 |
+| --- | ---: | ---: |
+| Time-eligible chunks selected | 2 of 8 | 2 of 8 |
+| Selected stored chunk lengths | 10,348,445 bytes | 10,348,445 bytes |
+| All eight chunks' stored lengths | 41,433,774 bytes | 41,433,774 bytes |
+| Observations returned | 9,980 | 10,746 |
+| Extra returned observations beyond the oracle | 409 | 1,175 |
+| Cover interval rows, all three granules | 5,224 | 2,139 |
+| Median query time, five runs | 21.3 s (20.1–22.5) | 41.7 s (40.0–52.6) |
+
+An independent spherical-polygon oracle projected every granule's pixel
+centres onto a gnomonic plane, used a boundary-inclusive polygon test, and
+filtered fill values and the inclusive time window. It found **9,571** valid
+centres in two chunks: 1,223 in the first granule, 8,348 in the second and
+none in the third. Neither scheme missed a centre or its chunk. The oracle
+tests pixel centres, not whether an entire pixel footprint touches the
+polygon; the third granule had no in-polygon centres at any time, so this
+oracle did not independently exercise time-bound exclusion.
+
+Stored lengths are source chunk sizes from references, **not** measured
+network traffic. Query times include source reads; the timing difference was
+not profiled. The builds took about 80 s for STARE and 78 s for S2, measured
+end to end including network reads. Equal numeric levels do **not** imply
+equal cell sizes between schemes, and one region and one product cannot
+establish a general performance ranking.
+
+To repeat the two scheme queries, install the demo and S2 extras and configure
+Earthdata Login as described above. Use new repository paths:
+
+```bash
+python -m pip install -e '.[demo,s2]'
+python -m virtual_swath_index.demo collection-build --repo ./sst-three-stare --scheme stare
+python -m virtual_swath_index.demo collection-build --repo ./sst-three-s2 --scheme s2
+python -m virtual_swath_index.demo query --repo ./sst-three-stare --scheme stare \
+  --region=-38,12.5,-38,13.5,-34,13.5,-34,12.5 \
+  --start 2024-06-15T00:04:00Z --end 2024-06-15T00:06:00Z \
+  --region-level 12 --pixel-level 13
+python -m virtual_swath_index.demo query --repo ./sst-three-s2 --scheme s2 \
+  --region=-38,12.5,-38,13.5,-34,13.5,-34,12.5 \
+  --start 2024-06-15T00:04:00Z --end 2024-06-15T00:06:00Z \
+  --region-level 12 --pixel-level 13
+```
+
+The default build levels are 10 and 13. These commands and the optional live
+[notebook](../notebooks/chunk-covers.ipynb) run the two indexed queries; they
+do not rerun the independent oracle.
 
 ## Reproduction
 

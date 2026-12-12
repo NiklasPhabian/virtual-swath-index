@@ -85,6 +85,16 @@
           per granule, about 10 minutes per day, with byte-identical covers.</p>
       </section>
       <section>
+        <h2>One index, two spatial schemes</h2>
+        <p>STARE is the default; an experimental S2 backend uses the same chunk-cover
+          workflow. In one three-granule MODIS query, both selected 2 of 8 time-eligible
+          chunks and missed no valid pixel centres inside or on the polygon boundary.
+          STARE returned 9,980 observations and S2 10,746, including conservative
+          extras. Equal levels do not mean equal cell sizes, so this is not a
+          resolution-matched ranking.
+          <a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md#stare-and-s2-one-three-granule-comparison">Comparison and limits</a>.</p>
+      </section>
+      <section>
         <h2>The design</h2>
         <p><a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/virtual-swath-technical-note.md">Read the technical note</a>
           for the implemented architecture and clearly separated future integration ideas.</p>
@@ -92,7 +102,7 @@
     </div>
   </main>
   <footer>
-    Current implementation: MODIS SST collection layout, STARE backend, Icechunk storage. The hull cover
+    Current implementation: MODIS SST collection layout, STARE and experimental S2 backends, Icechunk storage. The hull cover
     needs each chunk to be a compact patch of swath; orbit-long chunks (along-track lidar, full-orbit files)
     need a cell-based cover that is not built yet.
     Explicit xarray <code>subset(...)</code> plans indexed reads; ordinary

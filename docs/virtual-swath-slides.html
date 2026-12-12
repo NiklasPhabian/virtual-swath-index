@@ -256,6 +256,25 @@
   <p>NASA CMR's polygon search for the same rectangle and day names the same three granules. That is the independent check that granule-level rejection is right; it says nothing about the chunk layer, which CMR does not have.</p>
 </section>
 
+<section class="slide backup" id="slide-16" aria-labelledby="h-16" tabindex="-1">
+  <span class="tag">Backup I</span>
+  <h2 id="h-16">Backup: the same query with STARE and S2</h2>
+  <p>The default STARE backend and experimental S2 backend use the same chunk-cover workflow,
+    but have different cell hierarchies and position spaces. Each store records its scheme;
+    a query using the wrong scheme is refused.</p>
+  <ul>
+    <li>One MODIS query, three granules: both kept 2 of 8 time-eligible chunks, 10.35 MB
+      out of 41.43 MB in stored chunk lengths (not network transfer).</li>
+    <li>An independent boundary-inclusive polygon check found 9,571 valid pixel centres;
+      neither scheme missed one. STARE returned 9,980 observations and S2 10,746,
+      including conservative cell-edge extras.</li>
+    <li>Median query times over five runs were 21.3 s and 41.7 s, including source reads.
+      The timing difference was not profiled. Equal numeric levels do not mean equal
+      resolution, and one query is not a general performance ranking.</li>
+  </ul>
+  <p><a href="https://github.com/NiklasPhabian/virtual-swath-index/blob/master/docs/modis-query-evidence.md#stare-and-s2-one-three-granule-comparison">Methods, reproduction and limits</a>.</p>
+</section>
+
 <nav class="controls" aria-label="Slide navigation">
   <button type="button" id="prev" aria-label="Previous slide">&larr; Previous</button>
   <span id="count" role="status" aria-live="polite">Slide 1 of 7</span>

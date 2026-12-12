@@ -25,10 +25,15 @@ grid rather than being forced into a single rectangular data cube. A
 collection index summarizes the granules; chunk covers and observation-time
 bounds provide finer selection.
 
-For the implemented spatial backend, [STARE](https://github.com/SpatioTemporal/STARE)
-divides the sphere into a hierarchy of triangular cells. RustSTARE supplies
-the cell and region operations. A chunk's cover is stored as sorted,
-inclusive intervals in STARE's spatial position space, not as file offsets.
+The default spatial backend, [STARE](https://github.com/SpatioTemporal/STARE),
+divides the sphere into a hierarchy of triangular cells; RustSTARE supplies
+its cell and region operations. The experimental S2 backend uses the optional
+`s2geometry` bindings and a hierarchy of S2 cells without importing RustSTARE.
+Both implement the same scheme interface, but their position spaces differ.
+A STARE cell is stored as an inclusive spatial span; an S2 cell is stored as
+the inclusive range of its leaf-cell IDs. The shared NumPy interval algebra
+compares sorted spans, not file offsets. A store records its scheme and
+position encoding, and readers reject a query using a different scheme.
 The [chunk-cover convention](dggs-chunk-cover.md) specifies how covers map
 back to chunks and how readers validate them.
 
@@ -37,11 +42,11 @@ A query proceeds in two stages:
 1. Compare the requested time window and region cover with granule and chunk
    summaries. Reject chunks that cannot intersect.
 2. Read the remaining physical chunks through their virtual references.
-   Filter observations by time, validity and STARE cell overlap with the
+   Filter observations by time, validity and the chosen scheme's cell overlap with the
    region, retaining source granule and pixel provenance.
 
 Covers deliberately over-approximate. Selecting a chunk does not mean every
-pixel matches, and a matching STARE cell can extend beyond the exact query
+pixel matches, and a matching cell can extend beyond the exact query
 polygon. Conversely, a missed relevant chunk is a correctness defect.
 Conservativeness depends on the builder's documented assumptions, including
 no geolocation fold-over within a chunk.
@@ -112,6 +117,20 @@ Timings are individual runs, not a comparative benchmark. See the
 [evidence record](modis-query-evidence.md) for the dataset citation,
 parameters, reproduction commands and full qualifications.
 
+The same fixed three granules and two-minute query were also run with STARE
+and S2. Both selected **2 of 8** time-eligible chunks, with **10,348,445**
+stored bytes selected out of **41,433,774** across the same five arrays.
+An independent boundary-inclusive spherical-polygon check found **9,571**
+valid pixel centres in the region and window; neither scheme missed a
+centre or its chunk. STARE returned **9,980** observations and S2
+**10,746**, including conservative extras. Median query times over five runs
+were **21.3 s** and **41.7 s**, respectively, including source reads; the
+cause of the timing difference was not profiled. Numeric levels do not
+represent equal resolution across the two schemes, so this single query
+does not establish a general performance ranking. The
+[comparison evidence](modis-query-evidence.md#stare-and-s2-one-three-granule-comparison)
+records the parameters, limitations and commands.
+
 ## Connections and next questions
 
 This work continues two earlier STARE ideas: sidecar files holding a STARE
@@ -122,7 +141,7 @@ instead of rewriting or duplicating it.
 
 Queries accept simple spherical polygons with great-circle edges, no holes,
 either orientation, spanning less than 180 degrees. Matching is conservative
-by STARE cell. The hull cover strategy assumes each chunk is a compact patch
+by the selected scheme's cells. The hull cover strategy assumes each chunk is a compact patch
 of swath and refuses a chunk whose pixels span a hemisphere; products that
 store an orbit or a long track in one chunk (along-track lidar and radar,
 full-orbit files) need a cell-based cover with no such limit, which the
@@ -146,9 +165,9 @@ serving data. That would need agreement on chunk identity, geometry,
 versioning and authentication. It is an integration idea, not an implemented
 Hyrax endpoint or a result of the present measurement.
 
-The prototype currently supports the MODIS SST collection layout and the
-STARE backend and an experimental S2 backend; general-purpose xarray indexed
-selection is not implemented. Other products and layouts, larger-scale costs, and
+The prototype currently supports the MODIS SST collection layout, STARE and
+experimental S2; general-purpose xarray indexed selection is not implemented.
+Other products and layouts, larger-scale costs, and resolution-matched
 comparisons between indexing schemes remain open. The
 [walkthrough](virtual-swath-walkthrough.md) and
 [notebook](../notebooks/chunk-covers.ipynb) provide the visual explanation and

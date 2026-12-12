@@ -64,7 +64,8 @@ Start here:
   ([HTML source](docs/virtual-swath-slides.html); it loads its figures from
   `docs/images/`).
 - [MODIS query evidence](docs/modis-query-evidence.md): the recorded real
-  query, reproduction commands and limitations.
+  queries, including the [STARE/S2 comparison](docs/modis-query-evidence.md#stare-and-s2-one-three-granule-comparison),
+  reproduction commands and limitations.
 - [Chunk-covers notebook](notebooks/chunk-covers.ipynb): runs the real query
   against a built store, or a synthetic offline walkthrough.
 
@@ -72,8 +73,9 @@ Start here:
 
 This is research code, not a released or general-purpose package.
 
-- Implemented: the STARE backend (`Scheme` protocol, `StareScheme` over
-  `ruststare`), per-chunk covers (`ChunkCovers.build`, a dilated spherical
+- Implemented: the STARE backend (`StareScheme` over `ruststare`) and an
+  experimental S2 backend (`S2Scheme` over optional `s2geometry`), both using
+  the `Scheme` protocol; per-chunk covers (`ChunkCovers.build`, a dilated spherical
   convex hull per chunk), block extents for concatenated granules, a
   multi-granule collection with a versioned index, region-and-time collection
   queries (CLI and Python), and an optional lazy xarray interface.
@@ -114,7 +116,7 @@ This is research code, not a released or general-purpose package.
     pixel centres in the region and time window; neither scheme missed one of
     those pixel centres or their chunks. The
     returned excess is cell-edge over-fetch. Cover rows: 5,224 (STARE) and
-    2,139 (S2). Median query time over five runs, dominated by reading the
+    2,139 (S2). Median query time over five runs, including reading the
     selected chunks and the per-pixel cell test: 21.3 s (STARE, range 20.1-22.5) and
     41.7 s (S2, range 40.0-52.6); the cause of the difference was not profiled.
   - Limits: one region, three granules, one product; build time was only
@@ -235,6 +237,23 @@ published in one Icechunk commit. Collection queries are described below.
 NASA source access needs Earthdata Login as described above.
 Time offsets must be in seconds and have no non-identity `scale_factor` or
 `add_offset`; packed offsets are rejected at build and query time.
+
+To try the same three granules with both schemes, install the S2 extra and
+build two separate stores:
+
+```bash
+.venv/bin/pip install -e ".[demo,s2,notebook]"
+.venv/bin/python -m virtual_swath_index.demo collection-build --repo ./sst-three-stare --scheme stare
+.venv/bin/python -m virtual_swath_index.demo collection-build --repo ./sst-three-s2 --scheme s2
+```
+
+The [notebook](notebooks/chunk-covers.ipynb) can query both live when the
+stores and Earthdata credentials are available; otherwise it skips that
+comparison. Credentials are not stored in either repository. Both commands
+use level 10 and dilation level 13 by default. STARE remains the default
+scheme, and a query must name the scheme used to build its store. The
+[comparison evidence](docs/modis-query-evidence.md#stare-and-s2-one-three-granule-comparison)
+explains why equal level numbers do not give equal resolutions.
 
 For a larger time window, specify all three selection options, and use
 `--workers` to read and index several granules at once:
